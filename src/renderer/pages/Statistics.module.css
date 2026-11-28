@@ -42,11 +42,13 @@
   white-space: normal;
 }
 
-/* Content - Scrollable */
+/* Content */
 .content {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  /* SimpleBar owns the scroll. A second scroller here lets wheel momentum
+     keep scrolling after SimpleBar bottoms out, shifting the page. */
+  overflow: hidden;
 }
 
 .scrollContent {

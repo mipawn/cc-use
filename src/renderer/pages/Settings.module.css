@@ -18,7 +18,10 @@
 .content {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  /* Scroll belongs to SimpleBar alone. A second scroller here lets wheel
+     momentum keep scrolling after SimpleBar bottoms out, sliding the whole
+     page above its viewport and leaving blank space below. */
+  overflow: hidden;
 }
 
 .scrollContent {
