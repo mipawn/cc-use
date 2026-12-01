@@ -2,7 +2,12 @@ import { Button, Descriptions, Drawer, Space, Tag, Tooltip, Typography } from 'a
 import { isAntigravitySource, isObservationId } from '../../utils/observationContext'
 import { useTranslation } from 'react-i18next'
 import type { RecentRequestLogDisplay } from '@shared/types'
-import { formatExactTokenCount, formatTokenCount } from '../../utils/formatTokens'
+import {
+  formatCacheHitRate,
+  formatExactTokenCount,
+  formatTokenCount,
+  getRequestCacheSummary,
+} from '../../utils/formatTokens'
 import { formatOutputSpeed, formatRequestDuration } from '../../utils/formatPerformance'
 
 const { Text } = Typography
@@ -30,6 +35,7 @@ export default function RecentRequestDetailDrawer({
   const tokens = record
     ? record.inputTokens + record.outputTokens + record.cacheReadTokens + record.cacheCreationTokens
     : 0
+  const cache = record ? getRequestCacheSummary(record) : null
   // Antigravity rows report a pure generation span instead of proxy latency.
   const antigravity = isAntigravitySource(record?.source)
   const sourceLabel = t(`observation.sources.${record?.source ?? 'proxy'}`)
@@ -116,18 +122,54 @@ export default function RecentRequestDetailDrawer({
                   </Text>
                 </Text>
                 <Text type='secondary' style={{ fontSize: 12 }}>
-                  {t('statistics.inputTokens')} {record.inputTokens} ·{' '}
-                  {t('statistics.outputTokens')} {record.outputTokens} ·{' '}
-                  {t('statistics.cacheReadTokens')} {record.cacheReadTokens} ·{' '}
-                  {t('statistics.cacheCreationTokens')} {record.cacheCreationTokens}
+                  {t('statistics.inputTokens')}{' '}
+                  {formatExactTokenCount(Math.max(0, record.inputTokens), language)} ·{' '}
+                  {t('statistics.outputTokens')}{' '}
+                  {formatExactTokenCount(Math.max(0, record.outputTokens), language)}
                 </Text>
                 {(record.thinkingTokens != null || record.responseTokens != null) && (
                   <Text type='secondary' style={{ fontSize: 12 }}>
-                    {t('observation.thinkingTokens')} {record.thinkingTokens ?? '—'} ·{' '}
-                    {t('observation.responseTokens')} {record.responseTokens ?? '—'}
+                    {t('observation.thinkingTokens')}{' '}
+                    {record.thinkingTokens != null
+                      ? formatExactTokenCount(record.thinkingTokens, language)
+                      : '—'}{' '}
+                    · {t('observation.responseTokens')}{' '}
+                    {record.responseTokens != null
+                      ? formatExactTokenCount(record.responseTokens, language)
+                      : '—'}
                   </Text>
                 )}
               </Space>
+            </Descriptions.Item>
+            <Descriptions.Item
+              label={
+                <Tooltip title={t('statistics.cacheHitRateHint')}>
+                  <span>{t('statistics.cache')}</span>
+                </Tooltip>
+              }
+            >
+              {cache === null || cache.hitRate === null ? (
+                <Text>—</Text>
+              ) : (
+                <Space orientation='vertical' size={0}>
+                  <Text>
+                    {formatCacheHitRate(cache.hitRate)}
+                    <Text type='secondary' style={{ marginLeft: 8, fontSize: 12 }}>
+                      {formatExactTokenCount(cache.cacheReadTokens, language)} /{' '}
+                      {formatExactTokenCount(cache.inputSideTokens, language)}
+                    </Text>
+                  </Text>
+                  <Text type='secondary' style={{ fontSize: 12 }}>
+                    {t('statistics.cacheReadTokens')}{' '}
+                    {formatExactTokenCount(cache.cacheReadTokens, language)}
+                    {cache.cacheCreationTokens > 0
+                      ? ` · ${t('statistics.cacheCreationTokens')} ${formatExactTokenCount(cache.cacheCreationTokens, language)}`
+                      : ''}{' '}
+                    · {t('statistics.inputTokens')}{' '}
+                    {formatExactTokenCount(Math.max(0, record.inputTokens), language)}
+                  </Text>
+                </Space>
+              )}
             </Descriptions.Item>
             <Descriptions.Item label={t('statistics.status')}>
               {record.outcome ?? '-'}

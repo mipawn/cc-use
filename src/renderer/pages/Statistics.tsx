@@ -41,7 +41,12 @@ import type {
   PaginatedRecentRequests,
   RecentRequestLogDisplay,
 } from '@shared/types'
-import { formatExactTokenCount, formatTokenCount } from '../utils/formatTokens'
+import {
+  formatCacheHitRate,
+  formatExactTokenCount,
+  formatTokenCount,
+  getRequestCacheSummary,
+} from '../utils/formatTokens'
 import { formatOutputSpeed, formatRequestDuration } from '../utils/formatPerformance'
 import UsageTimeRangePicker from '../components/usage/UsageTimeRangePicker'
 import DailyModelUsageChart from '../components/usage/DailyModelUsageChart'
@@ -290,6 +295,54 @@ export default function Statistics({ embedded = false }: { embedded?: boolean })
               </>
             )}
           </div>
+        )
+      },
+    },
+    {
+      title: (
+        <Tooltip title={t('statistics.cacheHitRateHint')}>
+          <span>{t('statistics.cache')}</span>
+        </Tooltip>
+      ),
+      key: 'cache',
+      width: 125,
+      align: 'right' as const,
+      render: (_: unknown, record: RecentRequestLogDisplay) => {
+        const cache = getRequestCacheSummary(record)
+        if (cache.hitRate === null) {
+          return <span>—</span>
+        }
+        const tooltipParts = [
+          `${t('statistics.cacheReadTokens')}: ${formatExactTokenCount(cache.cacheReadTokens, language)}`,
+          ...(cache.cacheCreationTokens > 0
+            ? [
+                `${t('statistics.cacheCreationTokens')}: ${formatExactTokenCount(cache.cacheCreationTokens, language)}`,
+              ]
+            : []),
+          `${t('statistics.inputTokens')}: ${formatExactTokenCount(Math.max(0, record.inputTokens), language)}`,
+        ]
+        const compactParts: string[] = []
+        if (cache.cacheReadTokens > 0) {
+          compactParts.push(
+            `${t('statistics.cacheReadShort')} ${formatTokenCount(cache.cacheReadTokens, language)}`,
+          )
+        }
+        if (cache.cacheCreationTokens > 0) {
+          compactParts.push(
+            `${t('statistics.cacheCreationShort')} ${formatTokenCount(cache.cacheCreationTokens, language)}`,
+          )
+        }
+        return (
+          <Tooltip title={tooltipParts.join(' · ')}>
+            <div>
+              <span>{formatCacheHitRate(cache.hitRate)}</span>
+              {compactParts.length > 0 && (
+                <Text type='secondary' style={CELL_LABEL_STYLE}>
+                  {compactParts.join(' · ')}
+                </Text>
+              )}
+            </div>
+          </Tooltip>
         )
       },
     },
@@ -621,7 +674,7 @@ export default function Statistics({ embedded = false }: { embedded?: boolean })
                   rowKey='id'
                   size='small'
                   loading={loading}
-                  scroll={{ x: 1180 }}
+                  scroll={{ x: 1305 }}
                   onChange={handleRecentTableChange}
                   pagination={{
                     current: recentRequests?.page || recentPage,

@@ -256,17 +256,18 @@ it('labels the ledger duration per source and splits thinking/response tokens', 
     Array.from(container.querySelector(`[data-row-key="${id}"]`)!.querySelectorAll('td'))
 
   // Antigravity rows report generation duration and never claim proxy latency.
-  expect(cells('antigravity-row')[6].textContent).toContain('observation.generationDuration')
-  expect(cells('antigravity-row')[6].textContent).toContain('1.20 s')
-  expect(cells('antigravity-row')[6].textContent).not.toContain('statistics.latency')
+  expect(cells('antigravity-row')[4].textContent).toBe('0%')
+  expect(cells('antigravity-row')[7].textContent).toContain('observation.generationDuration')
+  expect(cells('antigravity-row')[7].textContent).toContain('1.20 s')
+  expect(cells('antigravity-row')[7].textContent).not.toContain('statistics.latency')
   // The Thinking + Response split rides in the token cell next to the four-bucket total.
   expect(cells('antigravity-row')[3].textContent).toContain('130')
   expect(cells('antigravity-row')[3].textContent).toContain('observation.thinkingTokens 30')
   expect(cells('antigravity-row')[3].textContent).toContain('observation.responseTokens 90')
 
   // Proxy rows keep end-to-end latency and carry no token split.
-  expect(cells('proxy-row')[6].textContent).toContain('statistics.latency')
-  expect(cells('proxy-row')[6].textContent).toContain('100 ms')
+  expect(cells('proxy-row')[7].textContent).toContain('statistics.latency')
+  expect(cells('proxy-row')[7].textContent).toContain('100 ms')
   expect(cells('proxy-row')[3].textContent).not.toContain('observation.thinkingTokens')
 
   // A mixed ledger names both measurements in the header instead of proxy latency alone.
