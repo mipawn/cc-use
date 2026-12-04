@@ -8,6 +8,7 @@ pub mod console_log_store;
 pub mod http_client;
 pub mod import_export;
 pub mod model_catalog;
+pub mod models_dev;
 pub mod query_script;
 pub mod query_test;
 pub mod usage_service;

@@ -69,9 +69,7 @@ fn seed_catalog(db: &Database, provider_id: &str, ids: &[&str]) {
             |id| cc_use_lib::shared_runtime::model_mapping::ClientModel {
                 id: (*id).to_string(),
                 display_name: (*id).to_string(),
-                supports1m: false,
-                context_window: None,
-                max_output_tokens: None,
+                ..Default::default()
             },
         )
         .collect();
@@ -433,9 +431,7 @@ async fn gateway_models_request_is_answered_by_the_provider_query() {
             &[cc_use_lib::shared_runtime::model_mapping::ClientModel {
                 id: "saved-provider-model".to_string(),
                 display_name: "Saved Provider Model".to_string(),
-                supports1m: false,
-                context_window: None,
-                max_output_tokens: None,
+                ..Default::default()
             }],
             0,
         )
@@ -622,6 +618,7 @@ async fn gateway_model_discovery_uses_the_gateway_connection() {
                 auth_scheme: "bearer".to_string(),
                 user_agent: Some("DeepSeek-Harness/0.2".to_string()),
             },
+            models_dev_provider_id: None,
         },
     )
     .await
@@ -1103,6 +1100,7 @@ async fn provider_model_catalog_query_is_read_only_and_validates_the_binding() {
             provider_id: provider.id.clone(),
             api_key_id: key.id.clone(),
             connection_config: Default::default(),
+            models_dev_provider_id: None,
         },
     )
     .await
@@ -1122,6 +1120,7 @@ async fn provider_model_catalog_query_is_read_only_and_validates_the_binding() {
             provider_id: other_provider.id.clone(),
             api_key_id: key.id.clone(),
             connection_config: Default::default(),
+            models_dev_provider_id: None,
         },
     )
     .await
@@ -1140,6 +1139,7 @@ async fn provider_model_catalog_query_is_read_only_and_validates_the_binding() {
             provider_id: provider.id.clone(),
             api_key_id: key.id.clone(),
             connection_config: Default::default(),
+            models_dev_provider_id: None,
         },
     )
     .await
@@ -1159,6 +1159,7 @@ async fn provider_model_catalog_query_is_read_only_and_validates_the_binding() {
             provider_id: provider.id.clone(),
             api_key_id: key.id.clone(),
             connection_config: Default::default(),
+            models_dev_provider_id: None,
         },
     )
     .await
@@ -1180,6 +1181,7 @@ async fn provider_model_catalog_query_is_read_only_and_validates_the_binding() {
             provider_id: provider.id.clone(),
             api_key_id: key.id.clone(),
             connection_config: connection_config(Some("ftp://SECRET.example.com"), "bearer", None),
+            models_dev_provider_id: None,
         },
     )
     .await
@@ -1210,6 +1212,7 @@ async fn provider_model_catalog_query_uses_the_draft_connection() {
                 "x-api-key",
                 Some("draft-agent/1"),
             ),
+            models_dev_provider_id: None,
         },
     )
     .await
@@ -1369,6 +1372,7 @@ async fn gateway_path_prefix_and_single_v1_are_merged() {
                 auth_scheme: "bearer".to_string(),
                 user_agent: None,
             },
+            models_dev_provider_id: None,
         },
     )
     .await
@@ -1423,6 +1427,7 @@ async fn gateway_empty_catalogue_is_a_success_and_malformed_is_an_error() {
                 auth_scheme: "bearer".to_string(),
                 user_agent: None,
             },
+            models_dev_provider_id: None,
         },
     )
     .await
@@ -1446,6 +1451,7 @@ async fn gateway_empty_catalogue_is_a_success_and_malformed_is_an_error() {
                 auth_scheme: "bearer".to_string(),
                 user_agent: None,
             },
+            models_dev_provider_id: None,
         },
     )
     .await;
@@ -1927,6 +1933,7 @@ async fn gateway_catalogue_pagination_continues_and_dedupes_ids() {
                 auth_scheme: "bearer".to_string(),
                 user_agent: None,
             },
+            models_dev_provider_id: None,
         },
     )
     .await
@@ -1995,16 +2002,16 @@ async fn gateway_always_follows_provider_catalog_and_ignores_legacy_policy_colum
             cc_use_lib::shared_runtime::model_mapping::ClientModel {
                 id: "hy4-flash-free".to_string(),
                 display_name: "Hy4 flash Free".to_string(),
-                supports1m: false,
                 context_window: Some(1_048_576),
                 max_output_tokens: Some(65_536),
+                ..Default::default()
             },
             cc_use_lib::shared_runtime::model_mapping::ClientModel {
                 id: "deepseek-v4.1-flash".to_string(),
                 display_name: "DeepSeek V4.1 Flash".to_string(),
-                supports1m: true,
                 context_window: Some(1_000_000),
                 max_output_tokens: Some(384_000),
+                ..Default::default()
             },
         ],
         0,

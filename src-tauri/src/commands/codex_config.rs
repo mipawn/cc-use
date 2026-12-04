@@ -218,6 +218,47 @@ fn build_configured_codex_catalog(
     if let Some(entries) = value["models"].as_array_mut() {
         for (entry, model) in entries.iter_mut().zip(models) {
             entry["display_name"] = serde_json::Value::String(model.display_name.clone());
+            if let Some(ctx) = model.context_window.filter(|v| *v > 0) {
+                entry["context_window"] = serde_json::json!(ctx);
+                entry["max_context_window"] = serde_json::json!(ctx);
+                entry["auto_compact_token_limit"] = serde_json::json!(ctx * 9 / 10);
+            }
+            if let Some(supports_image) = model.supports_image {
+                entry["input_modalities"] = if supports_image {
+                    serde_json::json!(["text", "image"])
+                } else {
+                    serde_json::json!(["text"])
+                };
+            }
+            if let Some(efforts) = model.reasoning_efforts.as_ref().filter(|e| !e.is_empty()) {
+                let levels: Vec<serde_json::Value> = efforts
+                    .iter()
+                    .map(|effort| {
+                        serde_json::json!({
+                            "effort": effort,
+                            "description": format!("{effort} reasoning effort")
+                        })
+                    })
+                    .collect();
+                entry["supported_reasoning_levels"] = serde_json::Value::Array(levels);
+                entry["supports_reasoning_summaries"] = serde_json::json!(true);
+                entry["default_reasoning_summary"] = serde_json::json!("auto");
+                let default_effort = efforts
+                    .iter()
+                    .find(|e| e.as_str() == "high")
+                    .or_else(|| efforts.iter().find(|e| e.as_str() == "medium"))
+                    .or_else(|| efforts.last())
+                    .cloned()
+                    .unwrap_or_else(|| "high".to_string());
+                entry["default_reasoning_level"] = serde_json::Value::String(default_effort);
+            } else if model.supports_reasoning == Some(false) {
+                entry["supported_reasoning_levels"] = serde_json::json!([]);
+                entry["supports_reasoning_summaries"] = serde_json::json!(false);
+                entry["default_reasoning_summary"] = serde_json::json!("none");
+                if let Some(obj) = entry.as_object_mut() {
+                    obj.remove("default_reasoning_level");
+                }
+            }
         }
     }
     serde_json::to_string_pretty(&value).map_err(|error| error.to_string())
@@ -1048,12 +1089,15 @@ pub async fn codex_config_apply_with_profile_inner(
                 .as_str()
                 .map(str::to_string)
                 .unwrap_or_else(|| model_display_name(&id));
+            let meta = crate::shared_runtime::model_mapping::extract_model_metadata(entry);
             Some(crate::shared_runtime::model_mapping::ClientModel {
                 id,
                 display_name,
-                supports1m: false,
-                context_window: None,
-                max_output_tokens: None,
+                context_window: meta.context_window,
+                max_output_tokens: meta.max_output_tokens,
+                supports_image: meta.supports_image,
+                supports_reasoning: meta.supports_reasoning,
+                reasoning_efforts: meta.reasoning_efforts,
             })
         })
         .collect::<Vec<_>>();
@@ -1222,6 +1266,27 @@ mod tests {
         assert_eq!(catalog["models"][0]["slug"], "visible-model");
         assert_eq!(catalog["models"][0]["display_name"], "My model");
         assert!(!catalog.to_string().contains("actual-model"));
+    }
+
+    #[test]
+    fn configured_model_catalog_applies_image_context_and_reasoning_efforts() {
+        let models = vec![crate::shared_runtime::model_mapping::ClientModel {
+            id: "gpt-5".into(),
+            display_name: "GPT-5".into(),
+            context_window: Some(400_000),
+            max_output_tokens: Some(128_000),
+            supports_image: Some(true),
+            supports_reasoning: Some(true),
+            reasoning_efforts: Some(vec!["low".into(), "medium".into(), "high".into(), "max".into()]),
+        }];
+        let catalog = build_configured_codex_catalog("OpenAI", &models).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&catalog).unwrap();
+        let entry = &json["models"][0];
+        assert_eq!(entry["context_window"], 400_000);
+        assert_eq!(entry["max_context_window"], 400_000);
+        assert_eq!(entry["input_modalities"], serde_json::json!(["text", "image"]));
+        assert_eq!(entry["default_reasoning_level"], "high");
+        assert_eq!(entry["supported_reasoning_levels"].as_array().unwrap().len(), 4);
     }
 
     #[test]

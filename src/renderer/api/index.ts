@@ -50,6 +50,10 @@ function buildApi(): Api {
       saveModelCatalog: (providerId, models, revision) =>
         invoke('provider_model_catalog_save', { providerId, models, revision }),
       queryModels: (input) => invoke('provider_model_catalog_query', { input }),
+      queryModelsDev: (input) => invoke('models_dev_query', { input }),
+      enrichModels: (input) => invoke('models_dev_enrich', { input }),
+      saveModelsDevProvider: (providerId, modelsDevProviderId) =>
+        invoke('models_dev_provider_preference_save', { providerId, modelsDevProviderId }),
       presets: () => invoke('provider_preset_list'),
     },
     userAgent: {

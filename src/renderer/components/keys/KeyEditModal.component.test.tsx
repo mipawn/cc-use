@@ -16,7 +16,7 @@ const apiMock = vi.hoisted(() => ({
   preview: null as TerminalLaunchPreview | null,
   modelCatalogPreview: vi.fn(),
   getModelCatalog: vi.fn(async () => ({
-    models: [] as { id: string; displayName: string; supports1m?: boolean }[],
+    models: [] as { id: string; displayName: string; contextWindow?: number }[],
     revision: 0,
     updatedAt: null,
   })),
@@ -719,7 +719,7 @@ it('previews unsaved process model changes while retaining gateway credentials',
 
 const cloudModels = [
   { id: 'cloud-model', displayName: 'Cloud model' },
-  { id: 'cloud-one-m', displayName: 'One M', supports1m: true },
+  { id: 'cloud-one-m', displayName: 'One M', contextWindow: 1_000_000 },
 ]
 
 function selectedValue(label: string) {
@@ -884,8 +884,8 @@ it('keeps legacy selected IDs and 1M metadata while adding choices from the save
   expect(client.catalog).toEqual({
     mode: 'custom',
     models: [
-      { id: 'legacy-private', displayName: 'Legacy label', supports1m: true },
-      { id: 'cloud-one-m', displayName: 'One M', supports1m: true },
+      { id: 'legacy-private', displayName: 'Legacy label', contextWindow: 1_000_000 },
+      { id: 'cloud-one-m', displayName: 'One M', contextWindow: 1_000_000 },
     ],
   })
   expect(client.upstream).toEqual({ mode: 'fixed', model: 'manual-upstream-target' })
@@ -946,7 +946,7 @@ it('does not keep a second model-management entry inside the Key editor', async 
 it.each(['edit', 'duplicate'] as const)(
   'preserves provider runtime metadata through an unrelated %s save',
   async (mode) => {
-    const runtime = [{ id: 'legacy-sonnet', displayName: 'Legacy Sonnet', supports1m: true }]
+    const runtime = [{ id: 'legacy-sonnet', displayName: 'Legacy Sonnet', contextWindow: 1_000_000 }]
     const drafts = [{ id: 'dormant-only', displayName: 'Dormant only' }]
     const source: ApiKey = {
       ...sourceKey(),
@@ -989,8 +989,8 @@ it.each(['edit', 'duplicate'] as const)(
 it('keeps explicit Desktop role labels and 1M without promoting other provider selections', async () => {
   apiMock.getModelCatalog.mockResolvedValue({
     models: [
-      { id: 'claude-opus-4-6', displayName: 'Role Label', supports1m: true },
-      { id: 'other-draft', displayName: 'Other draft', supports1m: true },
+      { id: 'claude-opus-4-6', displayName: 'Role Label', contextWindow: 1_000_000 },
+      { id: 'other-draft', displayName: 'Other draft', contextWindow: 1_000_000 },
     ],
     revision: 1,
     updatedAt: null,
@@ -1006,7 +1006,7 @@ it('keeps explicit Desktop role labels and 1M without promoting other provider s
           claude_desktop: {
             catalog: {
               mode: 'provider',
-              draftModels: [{ id: 'other-draft', displayName: 'Other draft', supports1m: true }],
+              draftModels: [{ id: 'other-draft', displayName: 'Other draft', contextWindow: 1_000_000 }],
             },
             upstream: { mode: 'follow' },
           },
@@ -1039,7 +1039,7 @@ it('keeps explicit Desktop role labels and 1M without promoting other provider s
   expect(catalog.mode).toBe('provider')
   expect(catalog.roles).toEqual({ sonnet: 'claude-opus-4-6' })
   expect(catalog.models).toEqual([
-    { id: 'claude-opus-4-6', displayName: 'Role Label', supports1m: true },
+    { id: 'claude-opus-4-6', displayName: 'Role Label', contextWindow: 1_000_000 },
   ])
   expect(catalog.draftModels.map((model: { id: string }) => model.id)).toEqual([
     'other-draft',
@@ -1072,7 +1072,7 @@ it('saves an existing 1M custom default unchanged when its model supports 1M', a
   expect(onSave.mock.calls[0][0].config).toEqual(source.config)
   expect(
     JSON.parse(onSave.mock.calls[0][0].modelMapping).clients.claude_code.catalog.models,
-  ).toEqual([{ id: 'custom-large', displayName: 'Large model', supports1m: true }])
+  ).toEqual([{ id: 'custom-large', displayName: 'Large model', contextWindow: 1_000_000 }])
 })
 
 it('rejects a suffixed custom default when that model does not support 1M', async () => {

@@ -1,18 +1,26 @@
 import { useCallback, useMemo, useState } from 'react'
-import { Button, Checkbox, Input, Tooltip, Typography } from 'antd'
+import { Button, Checkbox, Input, Select, Tooltip, Typography } from 'antd'
 import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
-import type {
-  CatalogMode,
-  ClientCatalog,
-  ClientModel,
-  ClientModelConfig,
+import {
+  formatTokenCount,
+  normalizeEfforts,
+  REASONING_EFFORT_OPTIONS,
+  type CatalogMode,
+  type ClientCatalog,
+  type ClientModel,
+  type ClientModelConfig,
 } from '../../utils/modelMapping'
 import { useModelEditorActions, type ModelEditorActions } from './ModelEditorView'
 import styles from './ModelMappingEditor.module.css'
 
 const { Text } = Typography
 const EMPTY_MODELS: ClientModel[] = []
+const EFFORT_OPTION_ITEMS = REASONING_EFFORT_OPTIONS.map((effort) => ({
+  value: effort,
+  label: effort,
+}))
+
 const unique = (models: ClientModel[]) => [
   ...new Map(models.map((model) => [model.id, model])).values(),
 ]
@@ -27,17 +35,47 @@ const parseOptionalTokens = (raw: string): number | undefined => {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined
 }
 
-const formatTokenCount = (tokens: number): string => {
-  if (tokens >= 1_000_000) {
-    const millions = tokens % 1_048_576 === 0 ? tokens / 1_048_576 : tokens / 1_000_000
-    return `${Number(millions.toFixed(1))}M`
+const mergeEffectiveModel = (
+  configured: ClientModel | undefined,
+  supplied: ClientModel | undefined,
+  fallback: ClientModel,
+): ClientModel => {
+  const base = configured ?? fallback
+  const trimmedId = base.id.trim()
+  const contextWindow =
+    positiveInt(configured?.contextWindow) ?? positiveInt(supplied?.contextWindow)
+  const maxOutputTokens =
+    positiveInt(configured?.maxOutputTokens) ?? positiveInt(supplied?.maxOutputTokens)
+  const supportsImage =
+    typeof configured?.supportsImage === 'boolean'
+      ? configured.supportsImage
+      : typeof supplied?.supportsImage === 'boolean'
+        ? supplied.supportsImage
+        : undefined
+  const reasoningDisabled = configured?.supportsReasoning === false
+  const reasoningEfforts = reasoningDisabled
+    ? undefined
+    : (normalizeEfforts(configured?.reasoningEfforts) ??
+      normalizeEfforts(supplied?.reasoningEfforts))
+  const supportsReasoning =
+    typeof configured?.supportsReasoning === 'boolean'
+      ? configured.supportsReasoning
+      : typeof supplied?.supportsReasoning === 'boolean'
+        ? supplied.supportsReasoning
+        : reasoningEfforts
+          ? true
+          : undefined
+  return {
+    id: trimmedId,
+    displayName: base.displayName.trim() || trimmedId,
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+    ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+    ...(supportsImage !== undefined ? { supportsImage } : {}),
+    ...(supportsReasoning !== undefined ? { supportsReasoning } : {}),
+    ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
   }
-  if (tokens >= 1_000) {
-    const thousands = tokens % 1_024 === 0 ? tokens / 1_024 : tokens / 1_000
-    return `${Number(thousands.toFixed(0))}K`
-  }
-  return String(tokens)
 }
+
 export interface ModelManualEntry {
   id: string
   displayName: string
@@ -54,6 +92,8 @@ interface Props {
   value: ClientModelConfig
   initialDraft?: ModelCatalogDraft
   catalog?: ClientCatalog
+  /** Optional async metadata enrichment when adding a model manually. */
+  onEnrichManualModel?: (model: ClientModel) => Promise<ClientModel>
   /** Provider management persists a list, not a client's runtime catalog strategy. */
   providerManagement?: boolean
   disabled?: boolean
@@ -65,6 +105,7 @@ export default function ModelCatalogManager({
   value,
   initialDraft,
   catalog,
+  onEnrichManualModel,
   providerManagement = false,
   disabled = false,
   onCommit,
@@ -79,34 +120,26 @@ export default function ModelCatalogManager({
   const [search, setSearch] = useState(initialDraft?.search ?? '')
   const [selectedOnly, setSelectedOnly] = useState(initialDraft?.selectedOnly ?? false)
   const [error, setError] = useState('')
+
   const base = catalog?.models ?? EMPTY_MODELS
   const suppliedById = useMemo(() => new Map(base.map((model) => [model.id, model])), [base])
   const rows = useMemo(() => unique([...base, ...models]), [base, models])
   const ids = useMemo(() => new Set(models.map((model) => model.id)), [models])
   const suppliedIds = useMemo(() => new Set(base.map((model) => model.id)), [base])
+
   const setOne = (model: ClientModel) => setModels((previous) => unique([...previous, model]))
   const removeOne = (id: string) =>
     setModels((previous) => previous.filter((model) => model.id !== id))
   const replaceOne = (model: ClientModel) =>
     setModels((previous) => unique([...previous.filter((entry) => entry.id !== model.id), model]))
+
   const confirm = useCallback(() => {
     if (disabled) return
     // Keep selection independently of strategy. Provider mode ignores it at runtime,
     // but a later explicit switch must not destroy the user's selection draft.
-    const next = models.map(({ id, displayName, supports1m, contextWindow, maxOutputTokens }) => {
-      const trimmedId = id.trim()
-      const supplied = suppliedById.get(trimmedId)
-      const resolvedContext = positiveInt(contextWindow) ?? positiveInt(supplied?.contextWindow)
-      const resolvedOutput =
-        positiveInt(maxOutputTokens) ?? positiveInt(supplied?.maxOutputTokens)
-      return {
-        id: trimmedId,
-        displayName: displayName.trim() || trimmedId,
-        ...(supports1m ? { supports1m: true } : {}),
-        ...(resolvedContext !== undefined ? { contextWindow: resolvedContext } : {}),
-        ...(resolvedOutput !== undefined ? { maxOutputTokens: resolvedOutput } : {}),
-      }
-    })
+    const next = models.map((entry) =>
+      mergeEffectiveModel(entry, suppliedById.get(entry.id.trim()), entry),
+    )
     if (!providerManagement && strategy === 'custom' && !next.length) {
       setError(t('keys.clientModelsRequired'))
       return
@@ -121,6 +154,7 @@ export default function ModelCatalogManager({
     }
     onCommit({ catalogMode: strategy, models: next })
   }, [disabled, models, providerManagement, strategy, suppliedById, t, onCommit])
+
   const back = useCallback(() => {
     const dirty =
       strategy !== value.catalogMode ||
@@ -128,11 +162,13 @@ export default function ModelCatalogManager({
       Boolean(manual && (manual.id.trim() || manual.displayName.trim()))
     onBack({ strategy, models, manual, search, selectedOnly }, dirty)
   }, [strategy, value.catalogMode, value.models, models, manual, search, selectedOnly, onBack])
+
   useModelEditorActions(onActionsChange, {
     confirm,
     back,
     confirmText: t(providerManagement ? 'keys.catalogSave' : 'keys.applyModelDraft'),
   })
+
   const visible = rows.filter(
     (model) =>
       (!selectedOnly || ids.has(model.id)) &&
@@ -140,6 +176,7 @@ export default function ModelCatalogManager({
         .toLowerCase()
         .includes(search.trim().toLowerCase()),
   )
+
   const addManual = () => {
     if (disabled) return
     const id = manual?.id.trim() ?? ''
@@ -152,21 +189,35 @@ export default function ModelCatalogManager({
       return
     }
     const supplied = base.find((model) => model.id === id)
-    setOne({
-      id,
-      displayName: manual?.displayName.trim() || id,
-      ...(supplied?.supports1m ? { supports1m: true } : {}),
-      ...(positiveInt(supplied?.contextWindow) !== undefined
-        ? { contextWindow: supplied!.contextWindow }
-        : {}),
-      ...(positiveInt(supplied?.maxOutputTokens) !== undefined
-        ? { maxOutputTokens: supplied!.maxOutputTokens }
-        : {}),
-    })
+    const draftModel = mergeEffectiveModel(
+      { id, displayName: manual?.displayName.trim() || id },
+      supplied,
+      { id, displayName: manual?.displayName.trim() || id },
+    )
+    setOne(draftModel)
     setManual(null)
     setSearch('')
     setError('')
+    if (onEnrichManualModel) {
+      void onEnrichManualModel(draftModel)
+        .then((enriched) => {
+          setModels((previous) =>
+            previous.map((current) => {
+              if (current.id !== id) return current
+              const displayName =
+                current.displayName.trim() && current.displayName.trim() !== id
+                  ? current.displayName
+                  : enriched.displayName || id
+              return mergeEffectiveModel({ ...current, displayName }, enriched, current)
+            }),
+          )
+        })
+        .catch(() => {
+          // Keep manual draft untouched if models.dev enrichment fails.
+        })
+    }
   }
+
   return (
     <div className={styles.manager}>
       {!providerManagement && (
@@ -261,16 +312,23 @@ export default function ModelCatalogManager({
         {visible.map((model) => {
           const configured = models.find((entry) => entry.id === model.id)
           const supplied = suppliedById.get(model.id)
-          const effectiveContext =
-            positiveInt(configured?.contextWindow) ?? positiveInt(supplied?.contextWindow)
-          const effectiveOutput =
-            positiveInt(configured?.maxOutputTokens) ?? positiveInt(supplied?.maxOutputTokens)
+          const effective = mergeEffectiveModel(configured, supplied, model)
+          const effectiveContext = effective.contextWindow
+          const effectiveOutput = effective.maxOutputTokens
+          const effectiveImage = effective.supportsImage
+          const effectiveEfforts = effective.reasoningEfforts
+          const effectiveReasoning = effective.supportsReasoning
           const capacityLabel =
             effectiveContext || effectiveOutput
               ? [
                   effectiveContext ? formatTokenCount(effectiveContext) : '—',
                   effectiveOutput ? formatTokenCount(effectiveOutput) : '—',
                 ].join(' / ')
+              : null
+          const reasoningBadge = effectiveEfforts?.length
+            ? `${t('keys.supportsReasoningShort')} · ${effectiveEfforts[0]}~${effectiveEfforts[effectiveEfforts.length - 1]}`
+            : effectiveReasoning === true
+              ? t('keys.supportsReasoningShort')
               : null
           const checked = Boolean(configured)
           return (
@@ -342,6 +400,39 @@ export default function ModelCatalogManager({
                         }
                         onPressEnter={() => setRenaming(undefined)}
                       />
+                      <Checkbox
+                        checked={effectiveImage === true}
+                        indeterminate={effectiveImage === undefined}
+                        disabled={disabled}
+                        aria-label={`${model.id} ${t('keys.supportsImage')}`}
+                        onChange={(event) =>
+                          replaceOne({
+                            ...(configured ?? model),
+                            supportsImage: event.target.checked,
+                          })
+                        }
+                      >
+                        {t('keys.supportsImageShort')}
+                      </Checkbox>
+                      <Select
+                        mode='multiple'
+                        size='small'
+                        allowClear
+                        disabled={disabled}
+                        className={styles.effortSelect}
+                        value={effectiveEfforts ?? []}
+                        placeholder={t('keys.reasoningEffortsPlaceholder')}
+                        aria-label={`${model.id} ${t('keys.reasoningEfforts')}`}
+                        options={EFFORT_OPTION_ITEMS}
+                        onChange={(nextEfforts) => {
+                          const cleaned = normalizeEfforts(nextEfforts)
+                          replaceOne({
+                            ...(configured ?? model),
+                            reasoningEfforts: cleaned,
+                            supportsReasoning: cleaned ? true : false,
+                          })
+                        }}
+                      />
                       <Button size='small' type='link' onClick={() => setRenaming(undefined)}>
                         {t('common.confirm')}
                       </Button>
@@ -361,6 +452,22 @@ export default function ModelCatalogManager({
                   <span className={styles.capacityBadge}>{capacityLabel}</span>
                 </Tooltip>
               )}
+              {effectiveImage === true && (
+                <Tooltip title={t('keys.supportsImageHint')}>
+                  <span className={styles.capabilityBadge}>{t('keys.supportsImageShort')}</span>
+                </Tooltip>
+              )}
+              {reasoningBadge && (
+                <Tooltip
+                  title={
+                    effectiveEfforts?.length
+                      ? t('keys.supportsReasoningHint', { efforts: effectiveEfforts.join(' / ') })
+                      : t('keys.supportsReasoningBasicHint')
+                  }
+                >
+                  <span className={styles.capabilityBadge}>{reasoningBadge}</span>
+                </Tooltip>
+              )}
               <span className={styles.cacheBadge}>
                 {t(
                   configured
@@ -370,18 +477,6 @@ export default function ModelCatalogManager({
                     : 'keys.catalogCandidateShort',
                 )}
               </span>
-              <Tooltip title={t('keys.supports1mHint')}>
-                <Checkbox
-                  checked={configured?.supports1m === true}
-                  disabled={disabled || !checked}
-                  aria-label={`${model.id} ${t('keys.supports1m')}`}
-                  onChange={(event) =>
-                    replaceOne({ ...(configured ?? model), supports1m: event.target.checked })
-                  }
-                >
-                  <span className={styles.cacheBadge}>{t('keys.supports1mShort')}</span>
-                </Checkbox>
-              </Tooltip>
               <Tooltip title={t('keys.renameModel')}>
                 <Button
                   type='text'

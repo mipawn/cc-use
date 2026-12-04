@@ -16,8 +16,8 @@ const mocks = vi.hoisted(() => ({
   reorder: vi.fn(),
   getModelCatalog: vi.fn(async () => ({
     models: [
-      { id: 'deepseek-v4.1-flash', displayName: 'DeepSeek V4.1 Flash', supports1m: true },
-      { id: 'hy4-flash-free', displayName: 'Hy4 Flash Free', supports1m: false },
+      { id: 'deepseek-v4.1-flash', displayName: 'DeepSeek V4.1 Flash', contextWindow: 1_000_000 },
+      { id: 'hy4-flash-free', displayName: 'Hy4 Flash Free', contextWindow: 200_000 },
     ],
     revision: 1,
     updatedAt: '2026-11-23T00:00:00Z',

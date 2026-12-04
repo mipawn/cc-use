@@ -20,6 +20,16 @@ pub const PRESET_DEEPSEEK: &str = "deepseek";
 pub const PRESET_NEWAPI: &str = "newapi";
 pub const PRESET_COMMAND_CODE: &str = "command-code";
 
+/// Bind built-in presets with known upstream catalogs to their `models.dev` provider ID.
+pub fn models_dev_provider_id_for_preset(preset_id: &str) -> Option<&'static str> {
+    match preset_id.trim() {
+        PRESET_DEEPSEEK => Some("deepseek"),
+        PRESET_OPENCODE_GO => Some("opencode-go"),
+        PRESET_COMMAND_CODE => Some("commandcode"),
+        _ => None,
+    }
+}
+
 /// Request adapter ids. An adapter is saved configuration, not something the
 /// preset label forces: editing the provider keeps whichever one is stored.
 pub const ADAPTER_NONE: &str = crate::shared_runtime::ADAPTER_NONE_ID;
@@ -970,4 +980,19 @@ pub fn apply_preset_defaults(
 fn non_empty(value: String) -> Option<String> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+#[cfg(test)]
+mod models_dev_binding_tests {
+    use super::*;
+
+    #[test]
+    fn built_in_presets_bind_expected_models_dev_providers() {
+        assert_eq!(models_dev_provider_id_for_preset(PRESET_DEEPSEEK), Some("deepseek"));
+        assert_eq!(models_dev_provider_id_for_preset(PRESET_OPENCODE_GO), Some("opencode-go"));
+        assert_eq!(models_dev_provider_id_for_preset(PRESET_COMMAND_CODE), Some("commandcode"));
+        assert_eq!(models_dev_provider_id_for_preset(PRESET_NEWAPI), None);
+        assert_eq!(models_dev_provider_id_for_preset(PRESET_CUSTOM), None);
+        assert_eq!(models_dev_provider_id_for_preset(" unknown "), None);
+    }
 }

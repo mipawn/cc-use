@@ -50,6 +50,16 @@ impl Database {
                 }
                 model.context_window = model.context_window.filter(|v| *v > 0);
                 model.max_output_tokens = model.max_output_tokens.filter(|v| *v > 0);
+                model.reasoning_efforts = if model.supports_reasoning == Some(false) {
+                    None
+                } else {
+                    crate::shared_runtime::model_mapping::normalize_reasoning_efforts(
+                        model.reasoning_efforts,
+                    )
+                };
+                model.supports_reasoning = model
+                    .supports_reasoning
+                    .or_else(|| model.reasoning_efforts.as_ref().map(|_| true));
                 normalized.push(model);
             }
         }

@@ -48,6 +48,8 @@ pub struct ModelCatalogResult {
     pub fetched_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_models_dev_provider: Option<String>,
 }
 
 impl ModelCatalogResult {
@@ -65,14 +67,15 @@ impl ModelCatalogResult {
                     .filter(|value| !value.is_empty())
                     .unwrap_or(&id)
                     .to_string();
-                let (context_window, max_output_tokens) =
-                    model_mapping::extract_model_capacities(entry);
+                let meta = model_mapping::extract_model_metadata(entry);
                 Some(model_mapping::ClientModel {
                     id,
                     display_name,
-                    supports1m: entry["supports1m"].as_bool().unwrap_or(false),
-                    context_window,
-                    max_output_tokens,
+                    context_window: meta.context_window,
+                    max_output_tokens: meta.max_output_tokens,
+                    supports_image: meta.supports_image,
+                    supports_reasoning: meta.supports_reasoning,
+                    reasoning_efforts: meta.reasoning_efforts,
                 })
             })
             .collect();
@@ -81,7 +84,23 @@ impl ModelCatalogResult {
             from_cache: snapshot.from_cache,
             fetched_at: snapshot.fetched_at,
             error: snapshot.error,
+            matched_models_dev_provider: None,
         }
+    }
+
+    pub fn from_snapshot_enriched(
+        snapshot: CatalogSnapshot,
+        index: &crate::services::models_dev::ModelsDevIndex,
+        preferred_provider_id: Option<&str>,
+    ) -> Self {
+        let mut base = Self::from_snapshot(snapshot);
+        base.models = crate::services::models_dev::enrich_client_models(
+            base.models,
+            index,
+            preferred_provider_id,
+        );
+        base.matched_models_dev_provider = preferred_provider_id.map(str::to_string);
+        base
     }
 }
 
@@ -413,7 +432,7 @@ pub async fn effective_catalog_with_profile(
     };
     let mapping = target_key.model_mapping.as_deref();
 
-    let (saved_catalog, global_claude_config) = {
+    let (saved_catalog, global_claude_config, saved_models_dev_pref) = {
         let guard = db.lock().map_err(|error| error.to_string())?;
         let saved = guard.provider_model_catalog_get(&provider.id)?;
         let global_cfg = if model_mapping::client_key(kind) == "claude_code" {
@@ -421,8 +440,27 @@ pub async fn effective_catalog_with_profile(
         } else {
             None
         };
-        (saved, global_cfg)
+        let pref = crate::services::models_dev::get_provider_preference(&guard, &provider.id)
+            .ok()
+            .flatten();
+        (saved, global_cfg, pref)
     };
+
+    let effective_models =
+        if let Some(index) = crate::services::models_dev::cached_index_sync() {
+            let preferred = crate::services::models_dev::resolve_provider_id(
+                &index,
+                provider,
+                saved_models_dev_pref.as_deref(),
+            );
+            crate::services::models_dev::enrich_client_models(
+                saved_catalog.models,
+                &index,
+                preferred.as_deref(),
+            )
+        } else {
+            saved_catalog.models
+        };
 
     let excluded_tiers = if model_mapping::client_key(kind) == "claude_code" {
         claude_code_tier_model_ids(global_claude_config.as_ref(), target_key.config.as_ref())
@@ -433,7 +471,7 @@ pub async fn effective_catalog_with_profile(
     let (catalog, aliases) = model_mapping::effective_catalog_from_saved_models(
         mapping,
         kind,
-        &saved_catalog.models,
+        &effective_models,
         &excluded_tiers,
     );
     persist_aliases_by_key(db, &alias_key, &aliases)?;
@@ -845,9 +883,9 @@ mod tests {
         assert_eq!(result.models[0].display_name, "Hy4 flash Free");
         assert_eq!(result.models[0].context_window, Some(1_048_576));
         assert_eq!(result.models[0].max_output_tokens, Some(65_536));
+        assert!(result.models[0].is_1m_context());
         assert_eq!(result.models[1].id, "m2");
         assert_eq!(result.models[1].display_name, "Model 2");
-        assert!(result.models[1].supports1m);
         assert_eq!(result.models[1].context_window, Some(200_000));
         assert_eq!(result.models[1].max_output_tokens, Some(32_768));
         assert!(!result.from_cache);

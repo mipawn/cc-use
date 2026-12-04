@@ -218,6 +218,15 @@
   padding: 1px 6px;
   white-space: nowrap;
 }
+.capabilityBadge {
+  font-size: 11px;
+  color: var(--ant-color-text-secondary);
+  background: var(--ant-color-fill-quaternary);
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: 4px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
 .inlineEditFields {
   display: flex;
   flex-direction: column;
@@ -226,7 +235,12 @@
 .capacityInputs {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+}
+.effortSelect {
+  min-width: 180px;
+  flex: 1;
 }
 .warning {
   font-size: 11px;

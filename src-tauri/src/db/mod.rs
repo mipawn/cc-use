@@ -129,7 +129,7 @@ impl Database {
     }
 
     fn get_db_path() -> PathBuf {
-        let base = dirs_next().unwrap_or_else(|| PathBuf::from("."));
+        let base = app_data_dir().unwrap_or_else(|| PathBuf::from("."));
         base.join("data").join("cc-use.db")
     }
 
@@ -1071,16 +1071,8 @@ fn app_data_dir_name() -> &'static str {
 }
 
 /// Get the application data directory
-fn dirs_next() -> Option<PathBuf> {
-    let dir_name = app_data_dir_name();
-    #[cfg(target_os = "macos")]
-    {
-        dirs::data_dir().map(|p| p.join(dir_name))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        None
-    }
+pub fn app_data_dir() -> Option<PathBuf> {
+    dirs::data_dir().map(|p| p.join(app_data_dir_name()))
 }
 
 #[cfg(test)]

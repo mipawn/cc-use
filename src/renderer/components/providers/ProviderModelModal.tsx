@@ -1,9 +1,16 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Alert, Button, Input, Modal, Select, Spin, Typography } from 'antd'
 import { ReloadOutlined, UndoOutlined } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
 import SimpleBar from 'simplebar-react'
-import type { ApiKey, GatewayConnectionConfig, Provider, ProviderModelCatalog } from '@shared/types'
+import type {
+  ApiKey,
+  ClientModel,
+  GatewayConnectionConfig,
+  Provider,
+  ProviderModelCatalog,
+} from '@shared/types'
+import { getApi } from '../../api'
 import { useModelCatalogQuery } from '../../hooks/useModelCatalogQuery'
 import { useProviderModelCatalogStore } from '../../stores/providerModelCatalogStore'
 import { useAppMessage } from '../../hooks/useAppMessage'
@@ -98,6 +105,15 @@ export default function ProviderModelModal({
       alive = false
     }
   }, [fetchCatalog, provider.id, loadVersion])
+  const enrichManualModel = useCallback(
+    async (model: ClientModel): Promise<ClientModel> => {
+      const enrichFn = getApi().provider.enrichModels
+      if (!enrichFn) return model
+      const res = await enrichFn({ providerId: provider.id, models: [model] })
+      return res.models[0] ?? model
+    },
+    [provider.id],
+  )
   const save = async (models: ProviderModelCatalog['models']) => {
     if (!snapshot || reading || saving) return
     setSaving(true)
@@ -312,6 +328,7 @@ export default function ProviderModelModal({
               models: snapshot.models,
             }}
             catalog={query.catalog}
+            onEnrichManualModel={enrichManualModel}
             onCommit={({ models }) => void save(models)}
             onBack={() => {}}
             onActionsChange={setActions}

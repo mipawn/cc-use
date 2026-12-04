@@ -8,10 +8,10 @@ import {
   isCatalogModelId,
 } from './modelMapping'
 
-it('accepts exact 1M client IDs only for catalog models that support 1M', () => {
+it('accepts exact 1M client IDs only for catalog models with >= 1M context', () => {
   const models = [
-    { id: 'large', displayName: 'Large', supports1m: true },
-    { id: 'small', displayName: 'Small', supports1m: false },
+    { id: 'large', displayName: 'Large', contextWindow: 1_000_000 },
+    { id: 'small', displayName: 'Small', contextWindow: 200_000 },
   ]
   expect(isCatalogModelId(models, 'large')).toBe(true)
   expect(isCatalogModelId(models, 'large[1m]')).toBe(true)
@@ -85,9 +85,9 @@ it('keeps the classifier model in Code and drops the retired thinking field', ()
     expect(parseModelMapping(raw)).toEqual(EMPTY_MODEL_MAPPING)
 })
 
-it('round-trips 1M flags and Desktop role slots, and keeps roles off other clients', () => {
+it('migrates legacy 1M flags to 1M contextWindow, preserves capabilities and Desktop role slots', () => {
   const fields = parseModelMapping(
-    '{"version":2,"clients":{"claude_desktop":{"catalog":{"mode":"custom","models":[{"id":"glm-5.2","displayName":"GLM 5.2","supports1m":true},{"id":"deepseek-v4.1-flash","displayName":"V4"}],"roles":{"sonnet":"glm-5.2","opus":"deepseek-v4.1-flash"}},"upstream":{"mode":"follow"}}}}',
+    '{"version":2,"clients":{"claude_desktop":{"catalog":{"mode":"custom","models":[{"id":"glm-5.2","displayName":"GLM 5.2","supports1m":true,"supportsImage":true,"reasoningEfforts":["low","high"]},{"id":"deepseek-v4.1-flash","displayName":"V4"}],"roles":{"sonnet":"glm-5.2","opus":"deepseek-v4.1-flash"}},"upstream":{"mode":"follow"}}}}',
   )
   expect(fields.clients.claude_desktop.roles).toEqual({
     sonnet: 'glm-5.2',
@@ -99,7 +99,14 @@ it('round-trips 1M flags and Desktop role slots, and keeps roles off other clien
   expect(saved.clients.claude_desktop.catalog).toEqual({
     mode: 'custom',
     models: [
-      { id: 'glm-5.2', displayName: 'GLM 5.2', supports1m: true },
+      {
+        id: 'glm-5.2',
+        displayName: 'GLM 5.2',
+        contextWindow: 1_000_000,
+        supportsImage: true,
+        supportsReasoning: true,
+        reasoningEfforts: ['low', 'high'],
+      },
       { id: 'deepseek-v4.1-flash', displayName: 'V4' },
     ],
     roles: { sonnet: 'glm-5.2', opus: 'deepseek-v4.1-flash' },
@@ -135,8 +142,8 @@ it('seeds role slots from the catalog ids for Claude Desktop and drops orphaned 
   })
 })
 
-it('keeps Desktop role inference and 1M metadata for append catalogs', () => {
-  const models = [{ id: 'claude-sonnet-4-6', displayName: 'Sonnet', supports1m: true }]
+it('keeps Desktop role inference and 1M context metadata for append catalogs', () => {
+  const models = [{ id: 'claude-sonnet-4-6', displayName: 'Sonnet', contextWindow: 1_000_000 }]
   const fields = parseModelMapping(
     JSON.stringify({
       version: 2,
@@ -151,14 +158,14 @@ it('keeps Desktop role inference and 1M metadata for append catalogs', () => {
   })
 })
 
-it('round-trips an append catalog with 1M flags and keeps forwarding untouched', () => {
+it('round-trips an append catalog with contextWindow and keeps forwarding untouched', () => {
   const fields = parseModelMapping(
-    '{"version":2,"clients":{"claude_code":{"catalog":{"mode":"append","models":[{"id":"cloud-model","displayName":"Cloud","supports1m":true}]},"upstream":{"mode":"fixed","model":"target-model"}}}}',
+    '{"version":2,"clients":{"claude_code":{"catalog":{"mode":"append","models":[{"id":"cloud-model","displayName":"Cloud","contextWindow":1000000}]},"upstream":{"mode":"fixed","model":"target-model"}}}}',
   )
   const saved = JSON.parse(serializeModelMapping(fields)!)
   expect(saved.clients.claude_code.catalog).toEqual({
     mode: 'append',
-    models: [{ id: 'cloud-model', displayName: 'Cloud', supports1m: true }],
+    models: [{ id: 'cloud-model', displayName: 'Cloud', contextWindow: 1_000_000 }],
   })
   expect(saved.clients.claude_code.upstream).toEqual({ mode: 'fixed', model: 'target-model' })
   expect(saved.clients.codex.catalog).toEqual({ mode: 'provider' })
@@ -172,14 +179,14 @@ it('round-trips dormant provider selections without runtime models, roles or str
         claude_code: {
           catalog: {
             mode: 'provider',
-            draftModels: [{ id: 'chosen-code', displayName: 'Code', supports1m: true }],
+            draftModels: [{ id: 'chosen-code', displayName: 'Code', contextWindow: 1_000_000 }],
           },
           upstream: { mode: 'fixed', model: 'target' },
         },
         claude_desktop: {
           catalog: {
             mode: 'provider',
-            draftModels: [{ id: 'claude-opus-draft', displayName: 'Draft Opus', supports1m: true }],
+            draftModels: [{ id: 'claude-opus-draft', displayName: 'Draft Opus', contextWindow: 1_000_000 }],
           },
           upstream: { mode: 'follow' },
         },
@@ -189,7 +196,7 @@ it('round-trips dormant provider selections without runtime models, roles or str
   expect(fields.clients.claude_code.models[0]).toEqual({
     id: 'chosen-code',
     displayName: 'Code',
-    supports1m: true,
+    contextWindow: 1_000_000,
   })
   expect(fields.clients.claude_desktop.roles).toEqual({
     sonnet: '',
@@ -201,11 +208,11 @@ it('round-trips dormant provider selections without runtime models, roles or str
   const saved = JSON.parse(serialized)
   expect(saved.clients.claude_code.catalog).toEqual({
     mode: 'provider',
-    draftModels: [{ id: 'chosen-code', displayName: 'Code', supports1m: true }],
+    draftModels: [{ id: 'chosen-code', displayName: 'Code', contextWindow: 1_000_000 }],
   })
   expect(saved.clients.claude_desktop.catalog).toEqual({
     mode: 'provider',
-    draftModels: [{ id: 'claude-opus-draft', displayName: 'Draft Opus', supports1m: true }],
+    draftModels: [{ id: 'claude-opus-draft', displayName: 'Draft Opus', contextWindow: 1_000_000 }],
   })
   expect(saved.clients.claude_code.catalog).not.toHaveProperty('models')
   expect(saved.clients.claude_desktop.catalog).not.toHaveProperty('roles')
@@ -222,10 +229,10 @@ it('round-trips dormant provider selections without runtime models, roles or str
 
 it('persists provider-only selection independently while empty defaults remain absent', () => {
   const fields = parseModelMapping(null)
-  fields.clients.codex.models = [{ id: 'kept', displayName: 'Kept', supports1m: true }]
+  fields.clients.codex.models = [{ id: 'kept', displayName: 'Kept', contextWindow: 1_000_000 }]
   expect(JSON.parse(modelMappingValueForSave(fields, false)!).clients.codex.catalog).toEqual({
     mode: 'provider',
-    draftModels: [{ id: 'kept', displayName: 'Kept', supports1m: true }],
+    draftModels: [{ id: 'kept', displayName: 'Kept', contextWindow: 1_000_000 }],
   })
   expect(parseModelMapping(modelMappingValueForSave(fields, false)).clients.codex.models).toEqual(
     fields.clients.codex.models,
@@ -236,7 +243,7 @@ it('persists provider-only selection independently while empty defaults remain a
 it.each(['claude_code', 'claude_desktop', 'codex'] as const)(
   'preserves legacy provider runtime models on an unchanged %s save',
   (kind) => {
-    const models = [{ id: 'legacy-sonnet', displayName: 'Legacy label', supports1m: true }]
+    const models = [{ id: 'legacy-sonnet', displayName: 'Legacy label', contextWindow: 1_000_000 }]
     const fields = parseModelMapping(
       JSON.stringify({
         version: 2,
@@ -261,8 +268,8 @@ it.each(['claude_code', 'claude_desktop', 'codex'] as const)(
 )
 
 it('preserves provider runtime metadata separately from existing dormant selections', () => {
-  const runtime = [{ id: 'legacy-sonnet', displayName: 'Legacy label', supports1m: true }]
-  const drafts = [{ id: 'draft-only', displayName: 'Dormant', supports1m: true }]
+  const runtime = [{ id: 'legacy-sonnet', displayName: 'Legacy label', contextWindow: 1_000_000 }]
+  const drafts = [{ id: 'draft-only', displayName: 'Dormant', contextWindow: 1_000_000 }]
   const fields = parseModelMapping(
     JSON.stringify({
       version: 2,
@@ -294,7 +301,7 @@ it.each([
     expected: { opus: 'claude-sonnet-4-6' },
   },
 ])('preserves only explicit provider Desktop roles on reopen: $roles', ({ roles, expected }) => {
-  const models = [{ id: 'claude-sonnet-4-6', displayName: 'Chosen', supports1m: true }]
+  const models = [{ id: 'claude-sonnet-4-6', displayName: 'Chosen', contextWindow: 1_000_000 }]
   const source = JSON.stringify({
     version: 2,
     clients: {
@@ -311,7 +318,7 @@ it.each([
 })
 
 it('does not restore an explicitly cleared provider Desktop role from a runtime ID', () => {
-  const models = [{ id: 'claude-sonnet-4-6', displayName: 'Chosen', supports1m: true }]
+  const models = [{ id: 'claude-sonnet-4-6', displayName: 'Chosen', contextWindow: 1_000_000 }]
   const fields = parseModelMapping(
     JSON.stringify({
       version: 2,
@@ -336,7 +343,7 @@ it('does not restore an explicitly cleared provider Desktop role from a runtime 
 })
 
 it('clears dormant provider choices without clearing legacy runtime metadata or restoring choices on reopen', () => {
-  const models = [{ id: 'legacy', displayName: 'Legacy', supports1m: true }]
+  const models = [{ id: 'legacy', displayName: 'Legacy', contextWindow: 1_000_000 }]
   const fields = parseModelMapping(
     JSON.stringify({
       version: 2,

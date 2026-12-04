@@ -304,3 +304,110 @@ it('bulk-selects only current search results and keeps existing selections', asy
     ],
   })
 })
+
+it('removes the standalone 1M checkbox and renders/edits image & reasoning capabilities', async () => {
+  const { onCommit } = await renderManager({
+    catalog: {
+      models: [
+        {
+          id: 'vision-reasoner',
+          displayName: 'Vision Reasoner',
+          contextWindow: 1_000_000,
+          maxOutputTokens: 64_000,
+          supportsImage: true,
+          supportsReasoning: true,
+          reasoningEfforts: ['low', 'medium', 'high'],
+        },
+      ],
+      fromCache: false,
+      fetchedAt: '2026-12-04T00:00:00Z',
+    },
+    value: {
+      models: [
+        {
+          id: 'vision-reasoner',
+          displayName: 'Vision Reasoner',
+          contextWindow: 1_000_000,
+          maxOutputTokens: 64_000,
+          supportsImage: true,
+          supportsReasoning: true,
+          reasoningEfforts: ['low', 'medium', 'high'],
+        },
+      ],
+    },
+  })
+
+  expect(container.querySelector('input[aria-label*="supports1m"]')).toBeNull()
+  const rowText = row('vision-reasoner')?.textContent ?? ''
+  expect(rowText).toContain('1M / 64K')
+  expect(rowText).toContain('keys.supportsImageShort')
+  expect(rowText).toContain('keys.supportsReasoningShort · low~high')
+
+  const editBtn = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="vision-reasoner keys.renameModel"]',
+  )!
+  await act(async () => editBtn.click())
+
+  const imageCheckbox = container.querySelector<HTMLInputElement>(
+    'input[aria-label="vision-reasoner keys.supportsImage"]',
+  )!
+  expect(imageCheckbox.checked).toBe(true)
+  await act(async () => imageCheckbox.click())
+
+  await confirm()
+  expect(onCommit).toHaveBeenCalledWith({
+    catalogMode: 'custom',
+    models: [
+      {
+        id: 'vision-reasoner',
+        displayName: 'Vision Reasoner',
+        contextWindow: 1_000_000,
+        maxOutputTokens: 64_000,
+        supportsImage: false,
+        supportsReasoning: true,
+        reasoningEfforts: ['low', 'medium', 'high'],
+      },
+    ],
+  })
+})
+
+it('preserves explicit clearing of reasoning efforts without falling back to supplied catalog', async () => {
+  const { onCommit } = await renderManager({
+    catalog: {
+      models: [
+        {
+          id: 'thinker',
+          displayName: 'Thinker',
+          supportsReasoning: true,
+          reasoningEfforts: ['low', 'high'],
+        },
+      ],
+      fromCache: false,
+      fetchedAt: '2026-12-04T00:00:00Z',
+    },
+    value: {
+      models: [{ id: 'thinker', displayName: 'Thinker' }],
+    },
+  })
+
+  const editBtn = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="thinker keys.renameModel"]',
+  )!
+  await act(async () => editBtn.click())
+
+  const clearBtn = container.querySelector<HTMLElement>('.ant-select-clear')
+  expect(clearBtn).not.toBeNull()
+  await act(async () => clearBtn!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })))
+
+  await confirm()
+  expect(onCommit).toHaveBeenCalledWith({
+    catalogMode: 'custom',
+    models: [
+      {
+        id: 'thinker',
+        displayName: 'Thinker',
+        supportsReasoning: false,
+      },
+    ],
+  })
+})

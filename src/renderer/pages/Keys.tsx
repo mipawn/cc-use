@@ -360,6 +360,7 @@ export default function Keys() {
     const created = await createProvider(input)
     setSelectedProviderId(created.id)
     setActiveTab('keys')
+    return created
   }
 
   const handleUpdateSelectedProvider = async (

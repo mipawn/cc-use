@@ -353,9 +353,7 @@ async fn claude_desktop_model_list_is_forwarded_from_current_provider() {
         &[cc_use_lib::shared_runtime::model_mapping::ClientModel {
             id: "company-opus-4-6".to_string(),
             display_name: "Company Opus 4.6".to_string(),
-            supports1m: false,
-            context_window: None,
-            max_output_tokens: None,
+            ..Default::default()
         }],
     );
 
@@ -832,9 +830,7 @@ async fn v2_codex_catalog_does_not_apply_its_upstream_alias_to_list_ids() {
         &[cc_use_lib::shared_runtime::model_mapping::ClientModel {
             id: "visible-codex".to_string(),
             display_name: "My Codex".to_string(),
-            supports1m: false,
-            context_window: None,
-            max_output_tokens: None,
+            ..Default::default()
         }],
     );
     let request = Request::builder()
@@ -878,9 +874,7 @@ async fn claude_discovery_namespaces_ids_and_requests_decode_back() {
         &[cc_use_lib::shared_runtime::model_mapping::ClientModel {
             id: "company-opus-4-6".to_string(),
             display_name: "Company Opus 4.6".to_string(),
-            supports1m: false,
-            context_window: None,
-            max_output_tokens: None,
+            ..Default::default()
         }],
     );
 
@@ -928,9 +922,8 @@ async fn custom_catalog_exposes_a_1m_entry_only_and_decodes_it() {
         &[cc_use_lib::shared_runtime::model_mapping::ClientModel {
             id: "deepseek-v4.1-flash".to_string(),
             display_name: "V4 Flash".to_string(),
-            supports1m: true,
-            context_window: None,
-            max_output_tokens: None,
+            context_window: Some(1_000_000),
+            ..Default::default()
         }],
     );
 
@@ -983,9 +976,7 @@ async fn catalog_ids_win_over_family_forwarding() {
         &[cc_use_lib::shared_runtime::model_mapping::ClientModel {
             id: "claude-sonnet-4-5".to_string(),
             display_name: "Relay Sonnet".to_string(),
-            supports1m: false,
-            context_window: None,
-            max_output_tokens: None,
+            ..Default::default()
         }],
     );
 
@@ -1056,23 +1047,19 @@ async fn claude_code_discovery_deduplicates_four_family_tier_models_and_keeps_cl
             cc_use_lib::shared_runtime::model_mapping::ClientModel {
                 id: "deepseek-v4.1-flash".to_string(),
                 display_name: "DeepSeek V4.1 Flash".to_string(),
-                supports1m: true,
-                context_window: None,
-                max_output_tokens: None,
+                context_window: Some(1_000_000),
+                ..Default::default()
             },
             cc_use_lib::shared_runtime::model_mapping::ClientModel {
                 id: "hy4-flash-free".to_string(),
                 display_name: "Hy4 Flash Free".to_string(),
-                supports1m: false,
-                context_window: None,
-                max_output_tokens: None,
+                ..Default::default()
             },
             cc_use_lib::shared_runtime::model_mapping::ClientModel {
                 id: "glm-5.3".to_string(),
                 display_name: "GLM 5.3".to_string(),
-                supports1m: true,
-                context_window: None,
-                max_output_tokens: None,
+                context_window: Some(1_000_000),
+                ..Default::default()
             },
         ],
     );
@@ -1160,16 +1147,14 @@ async fn claude_desktop_role_slots_inherit_display_name_and_1m_from_provider_cat
             cc_use_lib::shared_runtime::model_mapping::ClientModel {
                 id: "deepseek-v4.1-flash".to_string(),
                 display_name: "DeepSeek V4.1 Flash".to_string(),
-                supports1m: true,
-                context_window: None,
-                max_output_tokens: None,
+                context_window: Some(1_000_000),
+                ..Default::default()
             },
             cc_use_lib::shared_runtime::model_mapping::ClientModel {
                 id: "glm-5.3".to_string(),
                 display_name: "GLM 5.3".to_string(),
-                supports1m: false,
-                context_window: None,
-                max_output_tokens: None,
+                context_window: Some(200_000),
+                ..Default::default()
             },
         ],
     );

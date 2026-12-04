@@ -1,6 +1,8 @@
 mod support;
 use cc_use_lib::commands::providers::{
-    provider_model_catalog_query_inner, ProviderModelCatalogQueryInput,
+    models_dev_enrich_inner, models_dev_provider_preference_save_inner, models_dev_query_inner,
+    provider_model_catalog_query_inner, ModelsDevEnrichInput, ModelsDevQueryInput,
+    ProviderModelCatalogQueryInput,
 };
 use cc_use_lib::db::Database;
 use cc_use_lib::models::GatewayConnectionConfig;
@@ -12,9 +14,8 @@ fn model(id: &str) -> ClientModel {
     ClientModel {
         id: id.into(),
         display_name: format!("Name {id}"),
-        supports1m: true,
-        context_window: None,
-        max_output_tokens: None,
+        context_window: Some(1_000_000),
+        ..Default::default()
     }
 }
 
@@ -38,7 +39,7 @@ fn provider_catalog_round_trip_revision_conflict_and_independent_key_configurati
         .unwrap();
     assert_eq!(saved.models.len(), 2);
     assert_eq!(saved.revision, 1);
-    assert!(saved.models[0].supports1m);
+    assert!(saved.models[0].is_1m_context());
     assert_eq!(saved.models[0].display_name, "Name one");
     assert!(fixture
         .db
@@ -139,6 +140,7 @@ async fn independent_query_uses_saved_credentials_and_explicit_connection_withou
                 auth_scheme: "x-api-key".into(),
                 user_agent: Some("independent/1".into()),
             },
+            models_dev_provider_id: None,
         },
     )
     .await
@@ -160,4 +162,64 @@ async fn independent_query_uses_saved_credentials_and_explicit_connection_withou
         0
     );
     task.abort();
+}
+
+#[tokio::test]
+async fn models_dev_preference_enrich_and_query_round_trip() {
+    let fixture = TempDb::new();
+    let provider = support::create_provider(&fixture.db, "Custom Relay", "custom");
+    let db = Arc::new(Mutex::new(
+        Database::open_at(std::path::Path::new(fixture.db.conn.path().unwrap())).unwrap(),
+    ));
+
+    {
+        let guard = db.lock().unwrap();
+        assert_eq!(
+            models_dev_provider_preference_save_inner(&guard, &provider.id, Some("anthropic"))
+                .unwrap()
+                .as_deref(),
+            Some("anthropic")
+        );
+    }
+
+    let query_res = models_dev_query_inner(
+        &db,
+        ModelsDevQueryInput {
+            provider_id: Some(provider.id.clone()),
+            models_dev_provider_id: None,
+            search: None,
+            supports_image: None,
+            supports_reasoning: None,
+            min_context_window: None,
+            limit: Some(10),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(query_res.saved_provider_id.as_deref(), Some("anthropic"));
+
+    let enrich_res = models_dev_enrich_inner(
+        &db,
+        ModelsDevEnrichInput {
+            provider_id: provider.id.clone(),
+            models: vec![ClientModel {
+                id: "my-custom-unknown-model".into(),
+                display_name: "Custom Unknown".into(),
+                ..Default::default()
+            }],
+            models_dev_provider_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(enrich_res.models.len(), 1);
+    assert_eq!(enrich_res.models[0].id, "my-custom-unknown-model");
+
+    {
+        let guard = db.lock().unwrap();
+        assert_eq!(
+            models_dev_provider_preference_save_inner(&guard, &provider.id, None).unwrap(),
+            None
+        );
+    }
 }

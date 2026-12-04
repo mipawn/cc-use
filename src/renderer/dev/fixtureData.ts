@@ -36,7 +36,15 @@ export const fixtureQueryScripts = {
 }
 
 export const fixtureModels: ClientModel[] = [
-  { id: 'claude-sonnet-5', displayName: 'Claude Sonnet · fixture', supports1m: true },
+  {
+    id: 'claude-sonnet-5',
+    displayName: 'Claude Sonnet · fixture',
+    contextWindow: 1_000_000,
+    maxOutputTokens: 64_000,
+    supportsImage: true,
+    supportsReasoning: true,
+    reasoningEfforts: ['low', 'medium', 'high'],
+  },
   { id: 'gpt-fixture', displayName: 'GPT · fixture' },
   { id: 'grok-fixture', displayName: 'Grok · fixture' },
 ]

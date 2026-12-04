@@ -19,6 +19,9 @@ const mocks = vi.hoisted(() => ({
   catalogPreview: vi.fn(),
   getCatalog: vi.fn(),
   saveCatalog: vi.fn(),
+  queryModelsDev: vi.fn(),
+  enrichModels: vi.fn(),
+  saveModelsDevProvider: vi.fn(),
   updateKey: vi.fn(),
   getResourceStatistics: vi.fn(),
   getQueryPreference: vi.fn(async () => null as string | null),
@@ -48,6 +51,9 @@ vi.mock('../api', () => ({
       queryModels: mocks.catalogPreview,
       getModelCatalog: mocks.getCatalog,
       saveModelCatalog: mocks.saveCatalog,
+      queryModelsDev: mocks.queryModelsDev,
+      enrichModels: mocks.enrichModels,
+      saveModelsDevProvider: mocks.saveModelsDevProvider,
     },
     apiKey: {
       list: async () => mocks.keys,
@@ -201,6 +207,36 @@ beforeEach(() => {
     revision: revision + 1,
     updatedAt: null,
   }))
+  mocks.queryModelsDev.mockResolvedValue({
+    providers: [
+      { id: 'anthropic', name: 'Anthropic', modelCount: 2 },
+      { id: 'deepseek', name: 'DeepSeek', modelCount: 1 },
+    ],
+    recommendedProviderId: 'anthropic',
+    models: [
+      {
+        id: 'claude-opus-4-6',
+        displayName: 'Claude Opus 4.6',
+        contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
+        supportsImage: true,
+        supportsReasoning: true,
+        reasoningEfforts: ['low', 'high', 'max'],
+      },
+    ],
+    totalModels: 1,
+    fetchedAt: '2026-12-04T00:00:00Z',
+    fromCache: false,
+  })
+  mocks.enrichModels.mockImplementation(async ({ models }) => ({
+    models: models.map((model: { id: string; displayName: string }) => ({
+      ...model,
+      contextWindow: 1_000_000,
+      supportsImage: true,
+    })),
+    fromCache: false,
+  }))
+  mocks.saveModelsDevProvider.mockResolvedValue(null)
   useProviderModelCatalogStore.setState({ catalogs: {}, loading: {}, errors: {}, requests: {} })
   mocks.providers = [provider()]
   mocks.keys = [key()]
@@ -335,6 +371,78 @@ describe('Keys workspace model catalog & provider management', () => {
       await act(async () => finishSave())
       await flush()
       expect(onClose).toHaveBeenCalledTimes(1)
+    } finally {
+      await act(async () => root.unmount())
+      container.remove()
+    }
+  })
+
+  it('keeps the catalog view clean without models.dev controls and enriches manually added models silently', async () => {
+    mocks.getCatalog.mockResolvedValue({
+      models: [],
+      revision: 0,
+      updatedAt: null,
+    })
+    mocks.enrichModels.mockResolvedValueOnce({
+      models: [
+        {
+          id: 'claude-opus-4-6',
+          displayName: 'Claude Opus 4.6',
+          contextWindow: 1_000_000,
+          maxOutputTokens: 128_000,
+          supportsImage: true,
+          supportsReasoning: true,
+          reasoningEfforts: ['low', 'high', 'max'],
+        },
+      ],
+      fromCache: false,
+    })
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    try {
+      await act(async () => {
+        root.render(<ProviderModelModal provider={provider()} apiKeys={[key()]} onClose={vi.fn()} />)
+      })
+      await flush()
+
+      expect(document.body.querySelector('[aria-label="keys.modelsDevSource"]')).toBeNull()
+      expect(buttonByText('keys.modelsDevEnrich')).toBeUndefined()
+      expect(buttonByText('keys.modelsDevPickerToggle')).toBeUndefined()
+
+      await clickButton('keys.manualAddModel')
+      const idInput = document.body.querySelector<HTMLInputElement>(
+        'input[aria-label="keys.clientModelId"]',
+      )!
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      await act(async () => {
+        setter?.call(idInput, 'claude-opus-4-6')
+        idInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await clickButton('keys.clientModelAdd')
+      await flush()
+
+      expect(mocks.enrichModels).toHaveBeenCalledWith({
+        providerId: 'provider-1',
+        models: [{ id: 'claude-opus-4-6', displayName: 'claude-opus-4-6' }],
+      })
+
+      await clickButton('keys.catalogSave')
+      expect(mocks.saveCatalog).toHaveBeenCalledWith(
+        'provider-1',
+        [
+          {
+            id: 'claude-opus-4-6',
+            displayName: 'Claude Opus 4.6',
+            contextWindow: 1_000_000,
+            maxOutputTokens: 128_000,
+            supportsImage: true,
+            supportsReasoning: true,
+            reasoningEfforts: ['low', 'high', 'max'],
+          },
+        ],
+        0,
+      )
     } finally {
       await act(async () => root.unmount())
       container.remove()

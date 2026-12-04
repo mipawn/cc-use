@@ -285,9 +285,7 @@ async fn gateway_opt_in_covers_responses_aliases_but_not_chat_completions() {
                 &[cc_use_lib::shared_runtime::model_mapping::ClientModel {
                     id: "gpt-6.1-sol".to_string(),
                     display_name: "GPT 6.1 Sol".to_string(),
-                    supports1m: false,
-                    context_window: None,
-                    max_output_tokens: None,
+                    ..Default::default()
                 }],
                 0,
             )

@@ -87,22 +87,193 @@ pub fn upstream_mapping(mapping: &str, kind: &str) -> Option<String> {
     Some(json!({"mode":"follow"}).to_string())
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+pub const ONE_M_CONTEXT_THRESHOLD: u64 = 1_000_000;
+
+pub const VALID_REASONING_EFFORTS: [&str; 7] = [
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+];
+
+/// Normalize reasoning efforts to canonical lowercase values, preserving order and deduplicating.
+pub fn normalize_reasoning_efforts(efforts: Option<Vec<String>>) -> Option<Vec<String>> {
+    let mut seen = std::collections::HashSet::new();
+    let normalized: Vec<String> = efforts?
+        .into_iter()
+        .filter_map(|raw| {
+            let trimmed = raw.trim().to_ascii_lowercase();
+            (VALID_REASONING_EFFORTS.contains(&trimmed.as_str()) && seen.insert(trimmed.clone()))
+                .then_some(trimmed)
+        })
+        .collect();
+    (!normalized.is_empty()).then_some(normalized)
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientModel {
     pub id: String,
     #[serde(default)]
     pub display_name: String,
-    #[serde(default)]
-    pub supports1m: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_image: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_reasoning: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_efforts: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawClientModel {
+    id: String,
+    #[serde(default)]
+    display_name: String,
+    #[serde(default)]
+    supports1m: bool,
+    #[serde(default)]
+    context_window: Option<u64>,
+    #[serde(default)]
+    max_output_tokens: Option<u64>,
+    #[serde(default)]
+    supports_image: Option<bool>,
+    #[serde(default)]
+    supports_reasoning: Option<bool>,
+    #[serde(default)]
+    reasoning_efforts: Option<Vec<String>>,
+}
+
+impl From<RawClientModel> for ClientModel {
+    fn from(raw: RawClientModel) -> Self {
+        let context_window = raw
+            .context_window
+            .filter(|v| *v > 0)
+            .or_else(|| raw.supports1m.then_some(ONE_M_CONTEXT_THRESHOLD));
+        let reasoning_efforts = if raw.supports_reasoning == Some(false) {
+            None
+        } else {
+            normalize_reasoning_efforts(raw.reasoning_efforts)
+        };
+        let supports_reasoning = raw
+            .supports_reasoning
+            .or_else(|| reasoning_efforts.as_ref().map(|_| true));
+        Self {
+            id: raw.id,
+            display_name: raw.display_name,
+            context_window,
+            max_output_tokens: raw.max_output_tokens.filter(|v| *v > 0),
+            supports_image: raw.supports_image,
+            supports_reasoning,
+            reasoning_efforts,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ClientModel {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        RawClientModel::deserialize(deserializer).map(ClientModel::from)
+    }
+}
+
+impl ClientModel {
+    pub fn is_1m_context(&self) -> bool {
+        self.context_window
+            .is_some_and(|ctx| ctx >= ONE_M_CONTEXT_THRESHOLD)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExtractedModelMetadata {
+    pub context_window: Option<u64>,
+    pub max_output_tokens: Option<u64>,
+    pub supports_image: Option<bool>,
+    pub supports_reasoning: Option<bool>,
+    pub reasoning_efforts: Option<Vec<String>>,
 }
 
 fn positive_u64(value: &Value) -> Option<u64> {
     value.as_u64().filter(|n| *n > 0)
+}
+
+fn parse_modality_array(value: &Value) -> Option<bool> {
+    let items = value.as_array()?;
+    let modalities: Vec<&str> = items
+        .iter()
+        .filter_map(|item| item.as_str().map(str::trim))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if modalities.is_empty() {
+        return None;
+    }
+    Some(
+        modalities
+            .iter()
+            .any(|item| item.eq_ignore_ascii_case("image")),
+    )
+}
+
+fn parse_modality_string(value: &Value) -> Option<bool> {
+    let raw = value.as_str()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let input_part = raw.split("->").next().unwrap_or(raw);
+    let tokens: Vec<&str> = input_part
+        .split(['+', ',', '|', ' '])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    Some(tokens.iter().any(|t| t.eq_ignore_ascii_case("image")))
+}
+
+fn extract_reasoning_efforts(entry: &Value) -> Option<Vec<String>> {
+    for candidate in [&entry["reasoningEfforts"], &entry["reasoning_efforts"]] {
+        if let Some(items) = candidate.as_array() {
+            let values: Vec<String> = items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect();
+            if let Some(normalized) = normalize_reasoning_efforts(Some(values)) {
+                return Some(normalized);
+            }
+        }
+    }
+    if let Some(levels) = entry["supported_reasoning_levels"].as_array() {
+        let values: Vec<String> = levels
+            .iter()
+            .filter_map(|level| level["effort"].as_str().map(str::to_string))
+            .collect();
+        if let Some(normalized) = normalize_reasoning_efforts(Some(values)) {
+            return Some(normalized);
+        }
+    }
+    if let Some(options) = entry["reasoning_options"].as_array() {
+        for option in options {
+            if option["type"].as_str() == Some("effort") {
+                if let Some(items) = option["values"].as_array() {
+                    let values: Vec<String> = items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_string))
+                        .collect();
+                    if let Some(normalized) = normalize_reasoning_efforts(Some(values)) {
+                        return Some(normalized);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Extract positive integer context-window and max-output capacities from an
@@ -121,7 +292,10 @@ pub fn extract_model_capacities(entry: &Value) -> (Option<u64>, Option<u64>) {
         &entry["inputTokenLimit"],
     ]
     .into_iter()
-    .find_map(positive_u64);
+    .find_map(positive_u64)
+    .or_else(|| {
+        (entry["supports1m"].as_bool() == Some(true)).then_some(ONE_M_CONTEXT_THRESHOLD)
+    });
 
     let max_output_tokens = [
         &entry["maxOutputTokens"],
@@ -136,6 +310,49 @@ pub fn extract_model_capacities(entry: &Value) -> (Option<u64>, Option<u64>) {
     .find_map(positive_u64);
 
     (context_window, max_output_tokens)
+}
+
+/// Extract full model capabilities (capacities, image modality, reasoning & effort levels)
+/// from an upstream `/v1/models` or stored JSON entry. Never infers image support from
+/// `attachment`, which includes non-image files (e.g. PDF/audio).
+pub fn extract_model_metadata(entry: &Value) -> ExtractedModelMetadata {
+    let (context_window, max_output_tokens) = extract_model_capacities(entry);
+
+    let supports_image = parse_modality_array(&entry["modalities"]["input"])
+        .or_else(|| parse_modality_array(&entry["input_modalities"]))
+        .or_else(|| parse_modality_array(&entry["architecture"]["input_modalities"]))
+        .or_else(|| parse_modality_string(&entry["architecture"]["modality"]))
+        .or_else(|| {
+            [
+                &entry["supportsImage"],
+                &entry["supports_image"],
+                &entry["supports_vision"],
+                &entry["vision"],
+            ]
+            .into_iter()
+            .find_map(Value::as_bool)
+        });
+
+    let reasoning_efforts = extract_reasoning_efforts(entry);
+    let has_reasoning_options = entry["reasoning_options"]
+        .as_array()
+        .is_some_and(|opts| !opts.is_empty());
+    let supports_reasoning = [
+        &entry["supportsReasoning"],
+        &entry["supports_reasoning"],
+        &entry["reasoning"],
+    ]
+    .into_iter()
+    .find_map(Value::as_bool)
+    .or_else(|| (reasoning_efforts.is_some() || has_reasoning_options).then_some(true));
+
+    ExtractedModelMetadata {
+        context_window,
+        max_output_tokens,
+        supports_image,
+        supports_reasoning,
+        reasoning_efforts,
+    }
 }
 
 /// Attach saved model capacities to a `/v1/models` response item in both
@@ -167,6 +384,53 @@ pub fn attach_model_capacities(
             limit.insert("output".into(), json!(out));
         }
         obj.insert("limit".into(), Value::Object(limit));
+    }
+}
+
+/// Attach capacities, image modalities, and reasoning levels to a `/v1/models` entry.
+pub fn attach_model_metadata(item: &mut Value, model: &ClientModel) {
+    attach_model_capacities(item, model.context_window, model.max_output_tokens);
+    let Some(obj) = item.as_object_mut() else {
+        return;
+    };
+    if let Some(supports_image) = model.supports_image {
+        let input_modalities = if supports_image {
+            json!(["text", "image"])
+        } else {
+            json!(["text"])
+        };
+        obj.insert("input_modalities".into(), input_modalities.clone());
+        obj.insert(
+            "modalities".into(),
+            json!({
+                "input": input_modalities,
+                "output": ["text"]
+            }),
+        );
+    }
+    if model.supports_reasoning.is_some() || model.reasoning_efforts.is_some() {
+        obj.insert(
+            "reasoning".into(),
+            json!(model.supports_reasoning.unwrap_or(true)),
+        );
+    }
+    if model.supports_reasoning != Some(false) {
+        if let Some(efforts) = model.reasoning_efforts.as_ref().filter(|e| !e.is_empty()) {
+            let levels: Vec<Value> = efforts
+                .iter()
+                .map(|effort| {
+                    json!({
+                        "effort": effort,
+                        "description": format!("{effort} reasoning effort")
+                    })
+                })
+                .collect();
+            obj.insert("supported_reasoning_levels".into(), Value::Array(levels));
+            obj.insert(
+                "reasoning_options".into(),
+                json!([{ "type": "effort", "values": efforts }]),
+            );
+        }
     }
 }
 
@@ -276,7 +540,7 @@ pub fn client_role_entries_with_catalog(
                 .filter(|name| !name.is_empty())
                 .unwrap_or(&upstream)
                 .to_string(),
-            supports_1m: model.is_some_and(|model| model.supports1m),
+            supports_1m: model.is_some_and(ClientModel::is_1m_context),
             upstream,
         });
     }
@@ -298,8 +562,12 @@ pub fn client_models(mapping: Option<&str>, kind: &str) -> Vec<ClientModel> {
             if id.is_empty() || !seen.insert(id.to_string()) {
                 return None;
             }
-            let name = entry["displayName"].as_str().unwrap_or("").trim();
-            let (context_window, max_output_tokens) = extract_model_capacities(entry);
+            let name = entry["displayName"]
+                .as_str()
+                .or_else(|| entry["display_name"].as_str())
+                .unwrap_or("")
+                .trim();
+            let meta = extract_model_metadata(entry);
             Some(ClientModel {
                 id: id.to_string(),
                 display_name: if name.is_empty() {
@@ -307,9 +575,11 @@ pub fn client_models(mapping: Option<&str>, kind: &str) -> Vec<ClientModel> {
                 } else {
                     name.to_string()
                 },
-                supports1m: entry["supports1m"].as_bool().unwrap_or(false),
-                context_window,
-                max_output_tokens,
+                context_window: meta.context_window,
+                max_output_tokens: meta.max_output_tokens,
+                supports_image: meta.supports_image,
+                supports_reasoning: meta.supports_reasoning,
+                reasoning_efforts: meta.reasoning_efforts,
             })
         })
         .collect()
@@ -443,6 +713,14 @@ pub fn effective_catalog_from_saved_models(
                 return None;
             }
             let display_name = model.display_name.trim();
+            let reasoning_efforts = if model.supports_reasoning == Some(false) {
+                None
+            } else {
+                normalize_reasoning_efforts(model.reasoning_efforts.clone())
+            };
+            let supports_reasoning = model
+                .supports_reasoning
+                .or_else(|| reasoning_efforts.as_ref().map(|_| true));
             Some(ClientModel {
                 id: id.to_string(),
                 display_name: if display_name.is_empty() {
@@ -450,9 +728,11 @@ pub fn effective_catalog_from_saved_models(
                 } else {
                     display_name.to_string()
                 },
-                supports1m: model.supports1m,
                 context_window: model.context_window.filter(|v| *v > 0),
                 max_output_tokens: model.max_output_tokens.filter(|v| *v > 0),
+                supports_image: model.supports_image,
+                supports_reasoning,
+                reasoning_efforts,
             })
         })
         .collect();
@@ -470,6 +750,7 @@ pub fn effective_catalog_from_saved_models(
         let mut data = Vec::with_capacity(normalized.len());
 
         for model in normalized {
+            let is_1m = model.is_1m_context();
             let upstream = model.id;
             let alias = format!("claude-{upstream}");
             let exposed = if carries_anthropic_token(&upstream) || taken.contains(&alias) {
@@ -486,13 +767,13 @@ pub fn effective_catalog_from_saved_models(
                 continue;
             }
 
-            let (id, display_name) = if model.supports1m {
+            let (id, display_name) = if is_1m {
                 (
                     format!("{exposed}[1m]"),
                     format!("{} · 1M", model.display_name),
                 )
             } else {
-                (exposed, model.display_name)
+                (exposed, model.display_name.clone())
             };
             data.push(json!({
                 "id": id,
@@ -519,7 +800,7 @@ pub fn effective_catalog_from_saved_models(
                     "name": model.display_name,
                 })
             };
-            attach_model_capacities(&mut item, model.context_window, model.max_output_tokens);
+            attach_model_metadata(&mut item, &model);
             item
         })
         .collect::<Vec<_>>();
@@ -564,7 +845,7 @@ pub fn effective_catalog_ex(
         .collect::<Vec<_>>();
     let one_m_by_id = custom
         .iter()
-        .filter(|model| model.supports1m)
+        .filter(|model| model.is_1m_context())
         .map(|model| model.id.clone())
         .collect::<std::collections::HashSet<_>>();
     if mode != "provider" {
@@ -631,8 +912,10 @@ pub fn effective_catalog_ex(
                 continue;
             };
             let upstream = aliases.get(&exposed).cloned().unwrap_or_default();
-            let one_m =
-                one_m_by_id.contains(&upstream) || entry["supports1m"].as_bool() == Some(true);
+            let one_m = one_m_by_id.contains(&upstream)
+                || extract_model_capacities(&entry)
+                    .0
+                    .is_some_and(|ctx| ctx >= ONE_M_CONTEXT_THRESHOLD);
             let mut entry = entry;
             // A model that supports 1M is offered as the 1M entry only: two
             // rows for one model would just be a 200K twin nobody wants.
@@ -722,4 +1005,90 @@ pub fn extract_single_client_mapping(mapping: Option<&str>, kind: &str) -> Optio
     }
     scope.insert("upstream".to_string(), upstream);
     Some(json!({ "version": 2, "clients": { key: Value::Object(scope) } }).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_supports1m_deserializes_to_1m_context_window_and_omits_legacy_field() {
+        let legacy = r#"{"id":"claude-opus-4-6","displayName":"Opus","supports1m":true}"#;
+        let model: ClientModel = serde_json::from_str(legacy).unwrap();
+        assert_eq!(model.context_window, Some(ONE_M_CONTEXT_THRESHOLD));
+        assert!(model.is_1m_context());
+
+        let serialized = serde_json::to_value(&model).unwrap();
+        assert!(serialized.get("supports1m").is_none());
+        assert_eq!(serialized["contextWindow"], ONE_M_CONTEXT_THRESHOLD);
+
+        let with_explicit_ctx =
+            r#"{"id":"gemini-pro","displayName":"Gemini","supports1m":true,"contextWindow":1048576}"#;
+        let model2: ClientModel = serde_json::from_str(with_explicit_ctx).unwrap();
+        assert_eq!(model2.context_window, Some(1_048_576));
+    }
+
+    #[test]
+    fn extract_metadata_distinguishes_image_explicitly_and_ignores_attachment() {
+        let pdf_only = json!({
+            "id": "mistral-large",
+            "attachment": true,
+            "modalities": { "input": ["text", "pdf"], "output": ["text"] }
+        });
+        let meta = extract_model_metadata(&pdf_only);
+        assert_eq!(meta.supports_image, Some(false));
+
+        let vision = json!({
+            "id": "gpt-5",
+            "limit": { "context": 400000, "output": 128000 },
+            "modalities": { "input": ["text", "image"] },
+            "reasoning": true,
+            "reasoning_options": [
+                { "type": "toggle" },
+                { "type": "effort", "values": ["low", "medium", "high", "unknown_tier"] }
+            ]
+        });
+        let meta2 = extract_model_metadata(&vision);
+        assert_eq!(meta2.context_window, Some(400_000));
+        assert_eq!(meta2.max_output_tokens, Some(128_000));
+        assert_eq!(meta2.supports_image, Some(true));
+        assert_eq!(meta2.supports_reasoning, Some(true));
+        assert_eq!(
+            meta2.reasoning_efforts,
+            Some(vec!["low".into(), "medium".into(), "high".into()])
+        );
+
+        let bare = json!({ "id": "plain-model" });
+        let meta3 = extract_model_metadata(&bare);
+        assert_eq!(meta3.supports_image, None);
+        assert_eq!(meta3.supports_reasoning, None);
+        assert_eq!(meta3.reasoning_efforts, None);
+    }
+
+    #[test]
+    fn attach_model_metadata_emits_capacities_modalities_and_reasoning_levels() {
+        let model = ClientModel {
+            id: "claude-opus-4-6".into(),
+            display_name: "Opus".into(),
+            context_window: Some(1_000_000),
+            max_output_tokens: Some(128_000),
+            supports_image: Some(true),
+            supports_reasoning: Some(true),
+            reasoning_efforts: Some(vec!["low".into(), "high".into(), "max".into()]),
+        };
+        let mut item = json!({ "id": "claude-opus-4-6" });
+        attach_model_metadata(&mut item, &model);
+        assert_eq!(item["context_window"], 1_000_000);
+        assert_eq!(item["max_output_tokens"], 128_000);
+        assert_eq!(item["input_modalities"], json!(["text", "image"]));
+        assert_eq!(item["reasoning"], true);
+        assert_eq!(
+            item["supported_reasoning_levels"],
+            json!([
+                { "effort": "low", "description": "low reasoning effort" },
+                { "effort": "high", "description": "high reasoning effort" },
+                { "effort": "max", "description": "max reasoning effort" }
+            ])
+        );
+    }
 }

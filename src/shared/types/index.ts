@@ -1011,9 +1011,53 @@ export interface ProviderModelCatalog {
 export interface ClientModel {
   id: string
   displayName: string
-  supports1m?: boolean
   contextWindow?: number
   maxOutputTokens?: number
+  supportsImage?: boolean
+  supportsReasoning?: boolean
+  reasoningEfforts?: string[]
+}
+
+export interface ModelsDevProviderSummary {
+  id: string
+  name: string
+  api?: string
+  modelCount: number
+}
+
+export interface ModelsDevQueryInput {
+  providerId?: string
+  modelsDevProviderId?: string
+  search?: string
+  supportsImage?: boolean
+  supportsReasoning?: boolean
+  minContextWindow?: number
+  limit?: number
+}
+
+export interface ModelsDevQueryResult {
+  providers: ModelsDevProviderSummary[]
+  recommendedProviderId?: string
+  savedProviderId?: string
+  activeProviderId?: string
+  models: ClientModel[]
+  totalModels: number
+  fetchedAt: string
+  fromCache: boolean
+  error?: string
+}
+
+export interface ModelsDevEnrichInput {
+  providerId: string
+  models: ClientModel[]
+  modelsDevProviderId?: string
+}
+
+export interface ModelsDevEnrichResult {
+  models: ClientModel[]
+  matchedModelsDevProvider?: string
+  fromCache: boolean
+  error?: string
 }
 
 export interface IconDeleteResult {

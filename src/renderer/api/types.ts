@@ -35,6 +35,10 @@ import type {
   GatewayConnectionConfig,
   ProviderModelCatalog,
   ClientModel,
+  ModelsDevQueryInput,
+  ModelsDevQueryResult,
+  ModelsDevEnrichInput,
+  ModelsDevEnrichResult,
   IconDeleteResult,
   ProxyStatus,
   ConsoleEvent,
@@ -113,6 +117,12 @@ export interface Api {
       apiKeyId: string
       connectionConfig: GatewayConnectionConfig
     }) => Promise<import('../utils/modelMapping').ClientCatalog>
+    queryModelsDev: (input: ModelsDevQueryInput) => Promise<ModelsDevQueryResult>
+    enrichModels: (input: ModelsDevEnrichInput) => Promise<ModelsDevEnrichResult>
+    saveModelsDevProvider: (
+      providerId: string,
+      modelsDevProviderId: string | null,
+    ) => Promise<string | null>
     /// The preset catalogue the add-provider flow fills from.
     presets: () => Promise<ProviderPreset[]>
   }

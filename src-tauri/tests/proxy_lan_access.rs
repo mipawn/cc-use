@@ -309,9 +309,7 @@ async fn lan_peer_session_token_is_forwarded() {
         &[cc_use_lib::shared_runtime::model_mapping::ClientModel {
             id: "claude-sonnet-4-6".to_string(),
             display_name: "Claude Sonnet 4.6".to_string(),
-            supports1m: false,
-            context_window: None,
-            max_output_tokens: None,
+            ..Default::default()
         }],
         0,
     )
@@ -347,9 +345,7 @@ async fn loopback_peer_session_token_is_forwarded() {
         &[cc_use_lib::shared_runtime::model_mapping::ClientModel {
             id: "claude-sonnet-4-6".to_string(),
             display_name: "Claude Sonnet 4.6".to_string(),
-            supports1m: false,
-            context_window: None,
-            max_output_tokens: None,
+            ..Default::default()
         }],
         0,
     )
@@ -382,9 +378,7 @@ async fn lan_peer_gateway_token_is_forwarded() {
         &[cc_use_lib::shared_runtime::model_mapping::ClientModel {
             id: "claude-sonnet-4-6".to_string(),
             display_name: "Claude Sonnet 4.6".to_string(),
-            supports1m: false,
-            context_window: None,
-            max_output_tokens: None,
+            ..Default::default()
         }],
         0,
     )
@@ -418,9 +412,7 @@ async fn lan_peer_gateway_token_can_read_models() {
         &[cc_use_lib::shared_runtime::model_mapping::ClientModel {
             id: "lan-mock-model".to_string(),
             display_name: "LAN Mock Model".to_string(),
-            supports1m: false,
-            context_window: None,
-            max_output_tokens: None,
+            ..Default::default()
         }],
         0,
     )

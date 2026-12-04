@@ -33,6 +33,7 @@ import { getApi } from '../../api'
 import { useAppMessage } from '../../hooks/useAppMessage'
 import { useProviderModelCatalogStore } from '../../stores/providerModelCatalogStore'
 import { useSettingsStore } from '../../stores/settingsStore'
+import { isOneMillionContext } from '../../utils/modelMapping'
 import {
   CLAUDE_CODE_TIER_ENV_KEYS,
   CLIENT_ROLES,
@@ -267,15 +268,14 @@ export default function ClientProfileDrawer({
     [providerCatalogModels],
   )
 
-  // Claude Code accepts `[1m]` on models marked `supports1m` in the provider catalog.
+  // Claude Code accepts `[1m]` on models with >= 1M context in the provider catalog.
   const claudeModelOptions = useMemo(
     () =>
       providerCatalogModels.map((model) => {
-        const value = model.supports1m ? `${model.id}[1m]` : model.id
+        const is1m = isOneMillionContext(model)
+        const value = is1m ? `${model.id}[1m]` : model.id
         const name = model.displayName && model.displayName !== model.id ? model.displayName : null
-        const label = name
-          ? `${name}${model.supports1m ? ' · 1M' : ''} (${value})`
-          : value
+        const label = name ? `${name}${is1m ? ' · 1M' : ''} (${value})` : value
         return { value, label }
       }),
     [providerCatalogModels],

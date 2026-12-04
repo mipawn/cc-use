@@ -430,13 +430,19 @@ pub async fn proxy_handler(
                 .api_key
                 .as_ref()
                 .and_then(|key| key.alias.as_deref());
-            let saved = match state
+            let (saved, saved_pref) = match state
                 .db
                 .lock()
                 .map_err(|_| "Database lock failed".to_string())
-                .and_then(|db| db.provider_model_catalog_get(&provider.id))
+                .and_then(|db| {
+                    let catalog = db.provider_model_catalog_get(&provider.id)?;
+                    let pref = crate::services::models_dev::get_provider_preference(&db, &provider.id)
+                        .ok()
+                        .flatten();
+                    Ok((catalog, pref))
+                })
             {
-                Ok(catalog) => catalog,
+                Ok(pair) => pair,
                 Err(error) => {
                     emit.upstream_error(
                         &route_execution.upstream_url,
@@ -447,8 +453,22 @@ pub async fn proxy_handler(
                     return Err(error_response(StatusCode::INTERNAL_SERVER_ERROR, &error));
                 }
             };
-            let data = saved
-                .models
+            let models =
+                if let Some(index) = crate::services::models_dev::cached_index_sync() {
+                    let preferred = crate::services::models_dev::resolve_provider_id(
+                        &index,
+                        provider,
+                        saved_pref.as_deref(),
+                    );
+                    crate::services::models_dev::enrich_client_models(
+                        saved.models,
+                        &index,
+                        preferred.as_deref(),
+                    )
+                } else {
+                    saved.models
+                };
+            let data = models
                 .iter()
                 .map(|model| {
                     let name = if model.display_name.trim().is_empty() {
@@ -464,10 +484,9 @@ pub async fn proxy_handler(
                         "name": name,
                         "owned_by": "gateway"
                     });
-                    crate::shared_runtime::model_mapping::attach_model_capacities(
+                    crate::shared_runtime::model_mapping::attach_model_metadata(
                         &mut entry,
-                        model.context_window,
-                        model.max_output_tokens,
+                        model,
                     );
                     entry
                 })

@@ -718,6 +718,12 @@ export default {
     usage: 'Usage',
     importedCount: 'Imported {{count}} providers',
     additionalInfo: 'Additional Info',
+    modelsDevSource: 'Model metadata source',
+    modelsDevSourceHint:
+      'Used to fill missing context, max output, image input, and reasoning levels from models.dev; leave blank to auto-match',
+    modelsDevAutoWith: 'Auto match ({{name}})',
+    modelsDevAutoPlaceholder: 'Auto match (by domain & name)',
+    modelsDevGlobal: 'Global match (across all providers)',
   },
   // The shared query scheme catalogue (Rust query_schemes ships labelKey /
   // descriptionKey; zh and en copy both live here).
@@ -926,7 +932,7 @@ export default {
     clientModelsTitle: 'Client models',
     modelPool: 'Model pool',
     modelPoolHint:
-      'Role slots pick from here: query the provider or add models by hand; a 1M model is offered as its 1M entry only.',
+      'Role slots pick from here: query the provider, enrich or pick from models.dev, or add models by hand; models with ≥ 1M context automatically use 1M entries in Claude.',
     modelPoolCount: '{{count}} models available',
     aliasesFollowRoles:
       'Role slots already point these at the matching models; a value here overrides the automatic one.',
@@ -940,9 +946,15 @@ export default {
     roleHaiku: 'Haiku slot',
     roleFable: 'Fable slot',
     clientRoleModelInvalid: 'A role slot points at a model that is no longer in this catalog',
-    supports1m: '1M context',
-    supports1mShort: '1M',
-    supports1mHint: 'When checked, the model is offered only as its 1M-context entry',
+    supportsImage: 'Image input',
+    supportsImageShort: 'Image',
+    supportsImageHint: 'Model supports image input (from provider modalities or models.dev)',
+    supportsReasoning: 'Reasoning',
+    supportsReasoningShort: 'Reasoning',
+    supportsReasoningHint: 'Reasoning supported with effort levels: {{efforts}}',
+    supportsReasoningBasicHint: 'Model supports reasoning',
+    reasoningEfforts: 'Reasoning efforts',
+    reasoningEffortsPlaceholder: 'Select supported reasoning efforts',
     contextWindow: 'Context window',
     maxOutputTokens: 'Max output tokens',
     contextWindowPlaceholder: 'Context (e.g. 1048576)',

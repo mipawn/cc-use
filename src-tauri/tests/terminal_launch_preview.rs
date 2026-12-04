@@ -404,16 +404,13 @@ fn claude_preview_sets_gateway_discovery_based_on_extra_provider_catalog_models(
                 cc_use_lib::shared_runtime::model_mapping::ClientModel {
                     id: "deepseek-v4.1-flash".to_string(),
                     display_name: "DeepSeek V4.1 Flash".to_string(),
-                    supports1m: true,
-                    context_window: None,
-                    max_output_tokens: None,
+                    context_window: Some(1_000_000),
+                    ..Default::default()
                 },
                 cc_use_lib::shared_runtime::model_mapping::ClientModel {
                     id: "hy4-flash-free".to_string(),
                     display_name: "Hy4 Flash Free".to_string(),
-                    supports1m: false,
-                    context_window: None,
-                    max_output_tokens: None,
+                    ..Default::default()
                 },
             ],
             0,
@@ -436,23 +433,18 @@ fn claude_preview_sets_gateway_discovery_based_on_extra_provider_catalog_models(
                 cc_use_lib::shared_runtime::model_mapping::ClientModel {
                     id: "deepseek-v4.1-flash".to_string(),
                     display_name: "DeepSeek V4.1 Flash".to_string(),
-                    supports1m: true,
-                    context_window: None,
-                    max_output_tokens: None,
+                    context_window: Some(1_000_000),
+                    ..Default::default()
                 },
                 cc_use_lib::shared_runtime::model_mapping::ClientModel {
                     id: "hy4-flash-free".to_string(),
                     display_name: "Hy4 Flash Free".to_string(),
-                    supports1m: false,
-                    context_window: None,
-                    max_output_tokens: None,
+                    ..Default::default()
                 },
                 cc_use_lib::shared_runtime::model_mapping::ClientModel {
                     id: "glm-5.3".to_string(),
                     display_name: "GLM 5.3".to_string(),
-                    supports1m: false,
-                    context_window: None,
-                    max_output_tokens: None,
+                    ..Default::default()
                 },
             ],
             1,

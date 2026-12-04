@@ -65,6 +65,7 @@ export function createFixtureApi(options: FixtureOptions = {}) {
   const sessions: ProxySession[] = []
   const userAgents: string[] = ['cc-use-fixture']
   const preferences = new Map<string, string>()
+  const modelsDevPrefs = new Map<string, string>()
   const catalogs = new Map<string, ProviderModelCatalog>(
     state.providers.map((provider) => [
       provider.id,
@@ -269,6 +270,168 @@ export function createFixtureApi(options: FixtureOptions = {}) {
         read('provider.queryModels')
         route(input.providerId, input.apiKeyId)
         return { models: clone(fixtureModels), fromCache: false, fetchedAt: stamp() }
+      },
+      queryModelsDev: async (input) => {
+        read('provider.queryModelsDev')
+        const catalog: Record<string, { name: string; models: typeof fixtureModels }> = {
+          anthropic: {
+            name: 'Anthropic',
+            models: [
+              {
+                id: 'claude-opus-4-6',
+                displayName: 'Claude Opus 4.6',
+                contextWindow: 1_000_000,
+                maxOutputTokens: 128_000,
+                supportsImage: true,
+                supportsReasoning: true,
+                reasoningEfforts: ['low', 'medium', 'high', 'max'],
+              },
+              {
+                id: 'claude-sonnet-5',
+                displayName: 'Claude Sonnet 5',
+                contextWindow: 1_000_000,
+                maxOutputTokens: 64_000,
+                supportsImage: true,
+                supportsReasoning: true,
+                reasoningEfforts: ['low', 'medium', 'high'],
+              },
+            ],
+          },
+          openai: {
+            name: 'OpenAI',
+            models: [
+              {
+                id: 'gpt-5',
+                displayName: 'GPT-5',
+                contextWindow: 400_000,
+                maxOutputTokens: 128_000,
+                supportsImage: true,
+                supportsReasoning: true,
+                reasoningEfforts: ['minimal', 'low', 'medium', 'high'],
+              },
+              {
+                id: 'gpt-fixture',
+                displayName: 'GPT · fixture',
+                contextWindow: 128_000,
+                maxOutputTokens: 16_384,
+                supportsImage: false,
+                supportsReasoning: false,
+              },
+            ],
+          },
+          deepseek: {
+            name: 'DeepSeek',
+            models: [
+              {
+                id: 'deepseek-v4-pro',
+                displayName: 'DeepSeek V4 Pro',
+                contextWindow: 1_048_576,
+                maxOutputTokens: 393_216,
+                supportsImage: false,
+                supportsReasoning: true,
+                reasoningEfforts: ['low', 'high', 'max'],
+              },
+            ],
+          },
+        }
+        const providers = Object.entries(catalog).map(([id, entry]) => ({
+          id,
+          name: entry.name,
+          modelCount: entry.models.length,
+        }))
+        const savedProviderId = input.providerId ? modelsDevPrefs.get(input.providerId) : undefined
+        const active =
+          input.modelsDevProviderId && input.modelsDevProviderId !== '__all__'
+            ? input.modelsDevProviderId
+            : input.modelsDevProviderId === '__all__'
+              ? undefined
+              : savedProviderId && savedProviderId !== '__all__'
+                ? savedProviderId
+                : undefined
+        const pool = active
+          ? (catalog[active]?.models ?? [])
+          : Object.values(catalog).flatMap((entry) => entry.models)
+        const needle = input.search?.trim().toLowerCase()
+        const filtered = pool.filter((m) => {
+          if (needle && !`${m.id} ${m.displayName}`.toLowerCase().includes(needle)) return false
+          if (input.supportsImage && m.supportsImage !== true) return false
+          if (input.supportsReasoning && !m.supportsReasoning && !m.reasoningEfforts?.length)
+            return false
+          if (input.minContextWindow && (m.contextWindow ?? 0) < input.minContextWindow)
+            return false
+          return true
+        })
+        const limit = input.limit ?? 200
+        return {
+          providers,
+          recommendedProviderId: 'anthropic',
+          ...(savedProviderId ? { savedProviderId } : {}),
+          ...(active ? { activeProviderId: active } : {}),
+          models: clone(filtered.slice(0, limit)),
+          totalModels: filtered.length,
+          fetchedAt: stamp(),
+          fromCache: true,
+        }
+      },
+      enrichModels: async (input) => {
+        read('provider.enrichModels')
+        const refs: Record<string, (typeof fixtureModels)[number]> = {
+          'claude-sonnet-5': {
+            id: 'claude-sonnet-5',
+            displayName: 'Claude Sonnet 5',
+            contextWindow: 1_000_000,
+            maxOutputTokens: 64_000,
+            supportsImage: true,
+            supportsReasoning: true,
+            reasoningEfforts: ['low', 'medium', 'high'],
+          },
+          'gpt-fixture': {
+            id: 'gpt-fixture',
+            displayName: 'GPT · fixture',
+            contextWindow: 128_000,
+            maxOutputTokens: 16_384,
+            supportsImage: false,
+            supportsReasoning: true,
+            reasoningEfforts: ['low', 'medium', 'high'],
+          },
+          'grok-fixture': {
+            id: 'grok-fixture',
+            displayName: 'Grok · fixture',
+            contextWindow: 256_000,
+            maxOutputTokens: 32_768,
+            supportsImage: true,
+            supportsReasoning: true,
+            reasoningEfforts: ['low', 'high'],
+          },
+        }
+        const enriched = input.models.map((m) => {
+          const r = refs[m.id]
+          if (!r) return clone(m)
+          const efforts = m.supportsReasoning === false ? undefined : (m.reasoningEfforts ?? r.reasoningEfforts)
+          return {
+            id: m.id,
+            displayName: m.displayName && m.displayName !== m.id ? m.displayName : r.displayName,
+            contextWindow: m.contextWindow ?? r.contextWindow,
+            maxOutputTokens: m.maxOutputTokens ?? r.maxOutputTokens,
+            supportsImage: m.supportsImage ?? r.supportsImage,
+            supportsReasoning: m.supportsReasoning ?? r.supportsReasoning ?? (efforts ? true : undefined),
+            ...(efforts ? { reasoningEfforts: efforts } : {}),
+          }
+        })
+        return {
+          models: clone(enriched),
+          ...(input.modelsDevProviderId && input.modelsDevProviderId !== '__all__'
+            ? { matchedModelsDevProvider: input.modelsDevProviderId }
+            : {}),
+          fromCache: false,
+        }
+      },
+      saveModelsDevProvider: async (providerId, modelsDevProviderId) => {
+        mutation('provider.saveModelsDevProvider')
+        const trimmed = modelsDevProviderId?.trim() || null
+        if (trimmed) modelsDevPrefs.set(providerId, trimmed)
+        else modelsDevPrefs.delete(providerId)
+        return trimmed
       },
       presets: async () => [
         {

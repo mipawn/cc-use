@@ -9,7 +9,7 @@ import type {
   ClientRole,
   ModelMappingFields,
 } from '../../utils/modelMapping'
-import { CLIENT_ROLES, ROLE_ROUTE_IDS, isCatalogModelId } from '../../utils/modelMapping'
+import { CLIENT_ROLES, ROLE_ROUTE_IDS, isCatalogModelId, isOneMillionContext } from '../../utils/modelMapping'
 import { readClaudeConfig } from '../../utils/claudeConfig'
 import { useProviderModelCatalogStore } from '../../stores/providerModelCatalogStore'
 import ModelTargetField from './ModelTargetField'
@@ -167,11 +167,11 @@ export default function ModelMappingEditor({
   ]
   // Claude Code's tier slots are the client's own startup variables: pinning
   // one makes the client show that model in its picker and status line. A
-  // model flagged 1M is pinned with the `[1m]` spelling.
+  // model with >= 1M context is pinned with the `[1m]` spelling.
   const codeOptions = (kind: ClientKind): ClientModel[] =>
     modelsFor(kind).map((model) => ({
       ...model,
-      id: model.supports1m ? `${model.id}[1m]` : model.id,
+      id: isOneMillionContext(model) ? `${model.id}[1m]` : model.id,
     }))
   const applyTierModel = (json: string, modelKey: string, nameKey: string) => {
     const { config } = readClaudeConfig(json)

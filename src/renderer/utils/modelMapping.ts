@@ -33,17 +33,33 @@ export const ROLE_ROUTE_IDS: Record<ClientRole, string> = {
 export type ClientRoles = Record<ClientRole, string>
 export const emptyRoles = (): ClientRoles => ({ sonnet: '', opus: '', haiku: '', fable: '' })
 
+export const ONE_M_CONTEXT_THRESHOLD = 1_000_000
+
+export const REASONING_EFFORT_OPTIONS = [
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+] as const
+
+export const isOneMillionContext = (model: Pick<ClientModel, 'contextWindow'>): boolean =>
+  typeof model.contextWindow === 'number' && model.contextWindow >= ONE_M_CONTEXT_THRESHOLD
+
 export interface ClientCatalog {
   models: ClientModel[]
   fromCache: boolean
   fetchedAt: string
   error?: string
+  matchedModelsDevProvider?: string
 }
 
 /** Match the exact client ID, including the supported 1M spelling offered by Code. */
 export function isCatalogModelId(models: readonly ClientModel[], id: string): boolean {
   return models.some(
-    (model) => model.id === id || (model.supports1m === true && `${model.id}[1m]` === id),
+    (model) => model.id === id || (isOneMillionContext(model) && `${model.id}[1m]` === id),
   )
 }
 
@@ -89,25 +105,64 @@ const object = (value: unknown): Record<string, unknown> =>
     ? (value as Record<string, unknown>)
     : {}
 const string = (value: unknown) => (typeof value === 'string' ? value : '')
+export function formatTokenCount(tokens: number): string {
+  if (tokens >= 1_000_000) {
+    const millions = tokens % 1_048_576 === 0 ? tokens / 1_048_576 : tokens / 1_000_000
+    return `${Number(millions.toFixed(1))}M`
+  }
+  if (tokens >= 1_000) {
+    const thousands = tokens % 1_024 === 0 ? tokens / 1_024 : tokens / 1_000
+    return `${Number(thousands.toFixed(0))}K`
+  }
+  return String(tokens)
+}
+
 const positiveInt = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined
+export const normalizeEfforts = (value: unknown): string[] | undefined => {
+  if (!Array.isArray(value)) return undefined
+  const allowed = new Set<string>(REASONING_EFFORT_OPTIONS)
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const norm = item.trim().toLowerCase()
+    if (allowed.has(norm) && !seen.has(norm)) {
+      seen.add(norm)
+      result.push(norm)
+    }
+  }
+  return result.length ? result : undefined
+}
 const readModels = (value: unknown): ClientModel[] =>
   Array.isArray(value)
     ? value.flatMap((item) => {
         const model = object(item)
-        const contextWindow = positiveInt(model.contextWindow)
+        if (typeof model.id !== 'string') return []
+        const contextWindow =
+          positiveInt(model.contextWindow) ??
+          (model.supports1m === true ? ONE_M_CONTEXT_THRESHOLD : undefined)
         const maxOutputTokens = positiveInt(model.maxOutputTokens)
-        return typeof model.id === 'string'
-          ? [
-              {
-                id: model.id,
-                displayName: string(model.displayName),
-                supports1m: model.supports1m === true,
-                ...(contextWindow !== undefined ? { contextWindow } : {}),
-                ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
-              },
-            ]
-          : []
+        const reasoningEfforts = normalizeEfforts(model.reasoningEfforts)
+        const supportsReasoning =
+          typeof model.supportsReasoning === 'boolean'
+            ? model.supportsReasoning
+            : reasoningEfforts
+              ? true
+              : undefined
+        return [
+          {
+            id: model.id,
+            displayName: string(model.displayName),
+            ...(contextWindow !== undefined ? { contextWindow } : {}),
+            ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+            ...(typeof model.supportsImage === 'boolean'
+              ? { supportsImage: model.supportsImage }
+              : {}),
+            ...(supportsReasoning !== undefined ? { supportsReasoning } : {}),
+            ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+          },
+        ]
       })
     : []
 const kinds: ClientKind[] = ['claude_code', 'claude_desktop', 'codex', 'grok']
@@ -225,17 +280,38 @@ export function serializeModelMapping(fields: ModelMappingFields): string | unde
       const providerRuntimeModels =
         config.catalogMode === 'provider' ? (config.providerRuntimeModels ?? []) : []
       const serializeModels = (models: ClientModel[]) =>
-        models.map(({ id, displayName, supports1m, contextWindow, maxOutputTokens }) => ({
-          id: id.trim(),
-          displayName: displayName.trim() || id.trim(),
-          ...(supports1m ? { supports1m: true } : {}),
-          ...(positiveInt(contextWindow) !== undefined
-            ? { contextWindow: positiveInt(contextWindow) }
-            : {}),
-          ...(positiveInt(maxOutputTokens) !== undefined
-            ? { maxOutputTokens: positiveInt(maxOutputTokens) }
-            : {}),
-        }))
+        models.map(
+          ({
+            id,
+            displayName,
+            contextWindow,
+            maxOutputTokens,
+            supportsImage,
+            supportsReasoning,
+            reasoningEfforts,
+          }) => {
+            const efforts = normalizeEfforts(reasoningEfforts)
+            const reasoning =
+              typeof supportsReasoning === 'boolean'
+                ? supportsReasoning
+                : efforts
+                  ? true
+                  : undefined
+            return {
+              id: id.trim(),
+              displayName: displayName.trim() || id.trim(),
+              ...(positiveInt(contextWindow) !== undefined
+                ? { contextWindow: positiveInt(contextWindow) }
+                : {}),
+              ...(positiveInt(maxOutputTokens) !== undefined
+                ? { maxOutputTokens: positiveInt(maxOutputTokens) }
+                : {}),
+              ...(typeof supportsImage === 'boolean' ? { supportsImage } : {}),
+              ...(reasoning !== undefined ? { supportsReasoning: reasoning } : {}),
+              ...(efforts !== undefined ? { reasoningEfforts: efforts } : {}),
+            }
+          },
+        )
       configured ||= kind !== 'grok' && providerRuntimeModels.length > 0
       const catalog = {
         mode: config.catalogMode,

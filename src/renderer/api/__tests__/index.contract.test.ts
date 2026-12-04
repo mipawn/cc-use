@@ -304,6 +304,18 @@ describe('renderer api contract', () => {
       revision: 3,
     })
     expect(invokeMock).toHaveBeenNthCalledWith(3, 'provider_model_catalog_query', { input })
+
+    const devQueryInput = { providerId: 'provider-1', supportsImage: true }
+    const enrichInput = { providerId: 'provider-1', models }
+    await api.provider.queryModelsDev(devQueryInput)
+    await api.provider.enrichModels(enrichInput)
+    await api.provider.saveModelsDevProvider('provider-1', 'deepseek')
+    expect(invokeMock).toHaveBeenNthCalledWith(4, 'models_dev_query', { input: devQueryInput })
+    expect(invokeMock).toHaveBeenNthCalledWith(5, 'models_dev_enrich', { input: enrichInput })
+    expect(invokeMock).toHaveBeenNthCalledWith(6, 'models_dev_provider_preference_save', {
+      providerId: 'provider-1',
+      modelsDevProviderId: 'deepseek',
+    })
   })
 
   it('forwards gateway create and update commands without per-gateway model policy', async () => {

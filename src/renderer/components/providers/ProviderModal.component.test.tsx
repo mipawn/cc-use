@@ -11,6 +11,8 @@ import ProviderModal from './ProviderModal'
 ).IS_REACT_ACT_ENVIRONMENT = true
 
 const presets = vi.fn()
+const queryModelsDev = vi.fn()
+const saveModelsDevProvider = vi.fn()
 const checkScript = vi.fn()
 const iconList = vi.fn()
 const iconDelete = vi.fn()
@@ -19,7 +21,7 @@ const testDraft = vi.fn()
 
 vi.mock('../../api', () => ({
   getApi: () => ({
-    provider: { presets },
+    provider: { presets, queryModelsDev, saveModelsDevProvider },
     icon: {
       upload: async () => '',
       list: iconList,
@@ -178,6 +180,16 @@ beforeEach(() => {
   iconDelete.mockReset()
   iconDelete.mockResolvedValue({ deleted: true, usedBy: [] })
   presets.mockReset()
+  queryModelsDev.mockReset()
+  queryModelsDev.mockResolvedValue({
+    providers: [],
+    models: [],
+    totalModels: 0,
+    fetchedAt: '2026-12-04T00:00:00Z',
+    fromCache: true,
+  })
+  saveModelsDevProvider.mockReset()
+  saveModelsDevProvider.mockResolvedValue(null)
   checkScript.mockReset()
   checkScript.mockResolvedValue({ url: 'https://relay.example.com', method: 'GET', headers: {} })
   presets.mockResolvedValue([custom, deepseek])
@@ -260,7 +272,7 @@ async function clickPreset(index: number) {
 
 /** The section picks a scheme by opening its dropdown and choosing an option. */
 async function chooseScheme(label: string) {
-  const trigger = document.body.querySelector('.ant-select input[role="combobox"]')
+  const trigger = document.body.querySelector('input[aria-label="querySchemes.schemeSelectLabel"]')
   expect(trigger).not.toBeNull()
   await act(async () => {
     ;(trigger as HTMLElement).dispatchEvent(
@@ -283,7 +295,8 @@ async function chooseScheme(label: string) {
 function schemeSelectValue(): string {
   return (
     document.body
-      .querySelector('.ant-select')
+      .querySelector('input[aria-label="querySchemes.schemeSelectLabel"]')
+      ?.closest('.ant-select')
       ?.querySelector('.ant-select-content-value')
       ?.getAttribute('title') ?? ''
   )
@@ -824,7 +837,7 @@ it('hides the account query for a per-key template and points at the key cards',
   expect(document.body.textContent).toContain('providers.keyScopeQueryHint')
   // No switch, no scheme select, no account credentials: the section is gone.
   expect(document.body.querySelector('[role="switch"]')).toBeNull()
-  expect(document.body.querySelector('.ant-select input[role="combobox"]')).toBeNull()
+  expect(document.body.querySelector('input[aria-label="querySchemes.schemeSelectLabel"]')).toBeNull()
   expect(document.body.querySelector('input#token')).toBeNull()
   expect(document.body.querySelector('input#walletBalanceUserId')).toBeNull()
 })
@@ -925,4 +938,41 @@ it("keeps a hidden saved choice untouched and ignores another provider's Codex k
   expect(document.body.querySelector('#responsesRectifier')).toBeNull()
   await submit()
   expect(onSave.mock.calls[0][0].responsesRectifier).toBeUndefined()
+})
+
+it('loads and persists the optional models.dev reference source in ProviderModal', async () => {
+  queryModelsDev.mockResolvedValue({
+    providers: [
+      { id: 'anthropic', name: 'Anthropic', modelCount: 16 },
+      { id: 'openai', name: 'OpenAI', modelCount: 43 },
+    ],
+    recommendedProviderId: 'anthropic',
+    savedProviderId: 'anthropic',
+    models: [],
+    totalModels: 0,
+    fetchedAt: '2026-12-04T00:00:00Z',
+    fromCache: true,
+  })
+  saveModelsDevProvider.mockResolvedValue('openai')
+  const provider = providerFixture({ id: 'prov-dev' })
+  await render(provider)
+
+  const combo = document.body.querySelector('[aria-label="providers.modelsDevSource"]')!
+  expect(combo).not.toBeNull()
+
+  await act(async () => {
+    combo.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowDown', keyCode: 40, bubbles: true }),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+
+  const openaiOption = Array.from(
+    document.body.querySelectorAll<HTMLElement>('.ant-select-item-option'),
+  ).find((el) => el.textContent?.includes('OpenAI (openai)'))
+  expect(openaiOption).toBeDefined()
+  await act(async () => openaiOption!.click())
+
+  await submit()
+  expect(saveModelsDevProvider).toHaveBeenCalledWith('prov-dev', 'openai')
 })

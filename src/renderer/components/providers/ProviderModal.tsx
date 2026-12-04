@@ -1,6 +1,6 @@
 import { getApi } from '../../api'
-import { useCallback, useEffect, useState, useRef } from 'react'
-import { Modal, Form, Input, Typography, Tooltip, Space, Collapse, Button, Checkbox } from 'antd'
+import { useCallback, useEffect, useMemo, useState, useRef } from 'react'
+import { Modal, Form, Input, Select, Typography, Tooltip, Space, Collapse, Button, Checkbox } from 'antd'
 import { useAppMessage } from '../../hooks/useAppMessage'
 import {
   UploadOutlined,
@@ -14,6 +14,7 @@ import SimpleBar from 'simplebar-react'
 import type {
   Provider,
   CreateProviderInput,
+  ModelsDevProviderSummary,
   ProviderPreset,
   QuerySchemeInfo,
   QueryTestInput,
@@ -42,13 +43,21 @@ const { TextArea } = Input
 
 const isIconChoice = (key: string) => PROVIDER_ICON_CHOICES.some((choice) => choice.key === key)
 
+const PRESET_MODELS_DEV_IDS: Record<string, string> = {
+  deepseek: 'deepseek',
+  'opencode-go': 'opencode-go',
+  'command-code': 'commandcode',
+}
+
 interface ProviderModalProps {
   open: boolean
   provider: Provider | null
   apiKeys?: ApiKey[]
   defaultClientKind?: ClientKind
   onClose: () => void
-  onSave: (input: CreateProviderInput & { id?: string; isActive?: boolean }) => Promise<void>
+  onSave: (
+    input: CreateProviderInput & { id?: string; isActive?: boolean },
+  ) => Promise<Provider | void>
   embedded?: boolean
 }
 
@@ -115,6 +124,10 @@ export default function ProviderModal({
   const [queryError, setQueryError] = useState<string | null>(null)
   // Headers added to this provider's inference traffic, as a JSON object.
   const [requestHeaders, setRequestHeaders] = useState('')
+  const [modelsDevProviders, setModelsDevProviders] = useState<ModelsDevProviderSummary[]>([])
+  const [recommendedModelsDevId, setRecommendedModelsDevId] = useState<string | undefined>()
+  const [modelsDevSource, setModelsDevSource] = useState<string | undefined>()
+  const modelsDevTouchedRef = useRef(false)
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const iconListRevision = useRef(0)
@@ -171,6 +184,32 @@ export default function ProviderModal({
       active = false
     }
   }, [open])
+
+  useEffect(() => {
+    modelsDevTouchedRef.current = false
+    setModelsDevSource(undefined)
+    setRecommendedModelsDevId(undefined)
+    if (!open) return
+    let active = true
+    const queryDev = getApi().provider.queryModelsDev
+    if (!queryDev) return
+    void queryDev({ ...(provider?.id ? { providerId: provider.id } : {}), limit: 1 })?.then(
+      (res) => {
+        if (!active) return
+        setModelsDevProviders(res.providers)
+        setRecommendedModelsDevId(res.recommendedProviderId)
+        if (!modelsDevTouchedRef.current) {
+          setModelsDevSource(res.savedProviderId || undefined)
+        }
+      },
+      () => {
+        // Keep auto mode silently if models.dev is unreachable.
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [open, provider?.id])
 
   useEffect(() => {
     if (open) {
@@ -265,6 +304,9 @@ export default function ProviderModal({
     // leaving the previous choice standing would claim a vendor it never named.
     setSelectedIcon(isIconChoice(next.icon) ? next.icon : '')
     setCustomIconPath(null)
+    if (!modelsDevTouchedRef.current) {
+      setModelsDevSource(undefined)
+    }
   }
 
   const handleQueryChange = (draft: AccountQueryValue) => {
@@ -319,6 +361,25 @@ export default function ProviderModal({
       ) || Boolean(provider.defaultKeyConfig?.types?.includes('codex'))
     : defaultClientKind === 'codex' || Boolean(preset?.defaultKeyConfig.types?.includes('codex'))
 
+  const modelsDevOptions = useMemo(
+    () => [
+      { value: '__all__', label: t('providers.modelsDevGlobal') },
+      ...modelsDevProviders.map((item) => ({
+        value: item.id,
+        label: `${item.name} (${item.id}) · ${item.modelCount}`,
+      })),
+    ],
+    [modelsDevProviders, t],
+  )
+
+  const modelsDevPlaceholder = useMemo(() => {
+    const boundId =
+      (preset?.id ? PRESET_MODELS_DEV_IDS[preset.id] : undefined) ?? recommendedModelsDevId
+    if (!boundId) return t('providers.modelsDevAutoPlaceholder')
+    const displayName = modelsDevProviders.find((item) => item.id === boundId)?.name ?? boundId
+    return t('providers.modelsDevAutoWith', { name: displayName })
+  }, [preset?.id, recommendedModelsDevId, modelsDevProviders, t])
+
   const handleSubmit = async () => {
     try {
       setLoading(true)
@@ -339,7 +400,7 @@ export default function ProviderModal({
 
       const iconValue = selectedIcon === 'custom' ? customIconPath : selectedIcon
 
-      await onSave({
+      const savedProvider = await onSave({
         id: provider?.id,
         name: values.name?.trim(),
         baseUrl: values.baseUrl?.trim(),
@@ -384,6 +445,15 @@ export default function ProviderModal({
           : preset?.defaultKeyConfig,
         isActive: provider?.isActive ?? true,
       })
+
+      const targetProviderId = provider?.id ?? (savedProvider && savedProvider.id)
+      if (modelsDevTouchedRef.current && targetProviderId) {
+        await getApi().provider.saveModelsDevProvider?.(
+          targetProviderId,
+          modelsDevSource ?? null,
+        )
+        modelsDevTouchedRef.current = false
+      }
 
       message.success(provider ? t('providers.providerUpdated') : t('providers.providerCreated'))
       if (!embedded) onClose()
@@ -626,9 +696,33 @@ export default function ProviderModal({
 
                 <Form.Item name='remark' label={t('providers.remark')}>
                   <TextArea
-                    rows={5}
+                    rows={3}
                     placeholder={t('providers.remarkPlaceholder')}
                     className={styles.textarea}
+                  />
+                </Form.Item>
+
+                <Form.Item
+                  label={t('providers.modelsDevSource')}
+                  extra={t('providers.modelsDevSourceHint')}
+                >
+                  <Select
+                    allowClear
+                    showSearch
+                    optionFilterProp='label'
+                    size='large'
+                    aria-label={t('providers.modelsDevSource')}
+                    value={modelsDevSource}
+                    placeholder={modelsDevPlaceholder}
+                    options={modelsDevOptions}
+                    onChange={(next) => {
+                      modelsDevTouchedRef.current = true
+                      setModelsDevSource(next || undefined)
+                    }}
+                    onClear={() => {
+                      modelsDevTouchedRef.current = true
+                      setModelsDevSource(undefined)
+                    }}
                   />
                 </Form.Item>
               </div>

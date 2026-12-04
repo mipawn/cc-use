@@ -44,6 +44,9 @@ pub fn run() {
             commands::providers::provider_model_catalog_get,
             commands::providers::provider_model_catalog_save,
             commands::providers::provider_model_catalog_query,
+            commands::providers::models_dev_query,
+            commands::providers::models_dev_enrich,
+            commands::providers::models_dev_provider_preference_save,
             commands::providers::provider_preset_list,
             // Observed User-Agent candidates
             commands::user_agent::user_agent_custom_list,

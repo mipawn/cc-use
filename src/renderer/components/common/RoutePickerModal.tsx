@@ -535,6 +535,7 @@ export default function RoutePickerModal({
               setCreateProviderId(provider.id)
               setProviderId(provider.id)
               setStep('key')
+              return provider
             }}
           />
         )}
