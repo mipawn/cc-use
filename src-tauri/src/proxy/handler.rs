@@ -913,6 +913,8 @@ pub async fn proxy_handler(
         api_key_id: ctx.api_key_id.clone(),
         project_id: ctx.project_id.clone(),
         request_model: request_model.clone(),
+        upstream_request_model: normalize_model_name(forwarded_request_model.as_deref())
+            .or_else(|| normalize_model_name(request_model.as_deref())),
         request_kind: request_kind.clone(),
         request_id: request_id.clone(),
         status_code: None,
@@ -1045,7 +1047,7 @@ pub async fn proxy_handler(
                 None
             };
         let tracking_stream = UsageTrackingStream {
-            inner: SseModelNormalizingStream::new(upstream_resp.body, response_model),
+            inner: upstream_resp.body,
             accumulator,
             log_ctx: base_log_ctx.clone().map(|mut ctx| {
                 ctx.status_code = Some(status.as_u16());
@@ -1077,6 +1079,7 @@ pub async fn proxy_handler(
             capture_truncated: false,
             _request_permits: Some(request_permits),
         };
+        let outgoing_stream = SseModelNormalizingStream::new(tracking_stream, response_model);
 
         let mut response = Response::builder().status(status.as_u16());
         for (name, value) in &resp_headers {
@@ -1089,7 +1092,7 @@ pub async fn proxy_handler(
 
         cancellation_guard.disarm();
         return Ok(response
-            .body(Body::from_stream(tracking_stream))
+            .body(Body::from_stream(outgoing_stream))
             .unwrap_or_else(|_| {
                 Response::builder()
                     .status(500)
@@ -1263,7 +1266,11 @@ pub async fn proxy_handler(
             record_usage(
                 &log_ctx,
                 billable.unwrap_or(&empty_usage),
-                model.as_deref(),
+                if response_model_was_added {
+                    None
+                } else {
+                    model.as_deref()
+                },
                 is_streaming,
                 if classifier_invalid {
                     RequestOutcome::UpstreamError
@@ -2127,15 +2134,15 @@ fn normalize_sse_model_lines(bytes: &[u8], request_model: &str) -> Vec<u8> {
     normalized
 }
 
-struct SseModelNormalizingStream<S> {
+struct SseModelNormalizingStream<S, E = reqwest::Error> {
     inner: S,
     request_model: Option<String>,
     buffer: Vec<u8>,
-    pending_error: Option<reqwest::Error>,
+    pending_error: Option<E>,
     finished: bool,
 }
 
-impl<S> SseModelNormalizingStream<S> {
+impl<S, E> SseModelNormalizingStream<S, E> {
     fn new(inner: S, request_model: Option<String>) -> Self {
         Self {
             inner,
@@ -2147,11 +2154,12 @@ impl<S> SseModelNormalizingStream<S> {
     }
 }
 
-impl<S> Stream for SseModelNormalizingStream<S>
+impl<S, E> Stream for SseModelNormalizingStream<S, E>
 where
-    S: Stream<Item = Result<axum::body::Bytes, reqwest::Error>> + Unpin,
+    S: Stream<Item = Result<axum::body::Bytes, E>> + Unpin,
+    E: Unpin,
 {
-    type Item = Result<axum::body::Bytes, reqwest::Error>;
+    type Item = Result<axum::body::Bytes, E>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
@@ -2852,6 +2860,7 @@ struct LogContext {
     api_key_id: String,
     project_id: Option<String>,
     request_model: Option<String>,
+    upstream_request_model: Option<String>,
     request_kind: Option<String>,
     /// The proxy request id, shared with this request's console events so the
     /// two can be joined later.
@@ -2967,6 +2976,13 @@ fn truncate_bytes(value: &str, max_bytes: usize) -> String {
     format!("{}…", &value[..end])
 }
 
+fn normalize_model_name(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .map(str::to_string)
+}
+
 fn record_usage(
     ctx: &LogContext,
     usage: &usage_parser::TokenUsage,
@@ -2976,7 +2992,14 @@ fn record_usage(
     error_message: Option<String>,
 ) {
     let latency_ms = ctx.start_time.elapsed().as_millis() as i64;
-    let model_name = model.or(ctx.request_model.as_deref()).unwrap_or("unknown");
+    let response_model = normalize_model_name(model);
+    let upstream_request_model = normalize_model_name(ctx.upstream_request_model.as_deref());
+    let request_model = normalize_model_name(ctx.request_model.as_deref());
+    let model_name = response_model
+        .as_deref()
+        .or(upstream_request_model.as_deref())
+        .or(request_model.as_deref())
+        .unwrap_or("unknown");
 
     let log = RequestLog {
         id: nanoid::nanoid!(),
@@ -2985,7 +3008,9 @@ fn record_usage(
         project_id: ctx.project_id.clone(),
         session_id: Some(ctx.session_token.clone()),
         model: Some(model_name.to_string()),
-        request_model: ctx.request_model.clone(),
+        request_model,
+        upstream_request_model,
+        response_model,
         request_kind: ctx.request_kind.clone(),
         request_id: Some(ctx.request_id.clone()),
         input_tokens: usage.input_tokens,
@@ -3968,6 +3993,7 @@ mod tests {
             api_key_id: api_key_id.to_string(),
             project_id: None,
             request_model: Some("guard-model".to_string()),
+            upstream_request_model: Some("guard-model".to_string()),
             request_kind: None,
             request_id: "request-guard".to_string(),
             status_code: None,
@@ -4585,6 +4611,7 @@ mod tests {
             api_key_id: api_key.id.clone(),
             project_id: None,
             request_model: Some("gpt-5.5".to_string()),
+            upstream_request_model: Some("gpt-5.5".to_string()),
             request_kind: None,
             request_id: "test-request-id".to_string(),
             status_code: Some(200),
@@ -4611,6 +4638,8 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].model.as_deref(), Some("gpt-5.5"));
         assert_eq!(rows[0].request_model.as_deref(), Some("gpt-5.5"));
+        assert_eq!(rows[0].upstream_request_model.as_deref(), Some("gpt-5.5"));
+        assert_eq!(rows[0].response_model, None);
         assert_eq!(rows[0].input_tokens, 1_000_000);
         assert_eq!(rows[0].output_tokens, 1_000_000);
         // The row carries the proxy request id so it can be joined with the
@@ -4706,6 +4735,7 @@ mod tests {
             api_key_id: api_key_id.to_string(),
             project_id: None,
             request_model: Some("claude-3-5-sonnet".to_string()),
+            upstream_request_model: Some("claude-3-5-sonnet".to_string()),
             request_kind: None,
             request_id: "test-request-id".to_string(),
             status_code: Some(200),
@@ -5149,5 +5179,104 @@ mod tests {
             }
             _ => panic!("expected request event"),
         }
+    }
+
+    #[test]
+    fn record_usage_persists_distinct_upstream_and_response_models_and_normalizes_blanks() {
+        let (db, provider_id, api_key_id) = billing_db();
+        let mut ctx = guard_test_context(db.clone(), &provider_id, &api_key_id);
+        ctx.request_model = Some("claude-sonnet-4-5".to_string());
+        ctx.upstream_request_model = Some("  vendor/claude-sonnet-mapped  ".to_string());
+
+        let usage = crate::proxy::usage_parser::TokenUsage {
+            input_tokens: 10,
+            output_tokens: 20,
+            cache_read_tokens: 0,
+            cache_creation_tokens: 0,
+        };
+        record_usage(
+            &ctx,
+            &usage,
+            Some("  claude-sonnet-4-5-20250929  "),
+            false,
+            RequestOutcome::Success,
+            None,
+        );
+
+        ctx.request_model = Some("   ".to_string());
+        ctx.upstream_request_model = Some("  upstream-only-model  ".to_string());
+        record_usage(
+            &ctx,
+            &usage,
+            Some("   "),
+            false,
+            RequestOutcome::Success,
+            None,
+        );
+
+        let rows = db.lock().unwrap().request_log_list_all().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].request_model.as_deref(), Some("claude-sonnet-4-5"));
+        assert_eq!(
+            rows[0].upstream_request_model.as_deref(),
+            Some("vendor/claude-sonnet-mapped")
+        );
+        assert_eq!(
+            rows[0].response_model.as_deref(),
+            Some("claude-sonnet-4-5-20250929")
+        );
+        assert_eq!(rows[0].model.as_deref(), Some("claude-sonnet-4-5-20250929"));
+
+        assert_eq!(rows[1].request_model, None);
+        assert_eq!(
+            rows[1].upstream_request_model.as_deref(),
+            Some("upstream-only-model")
+        );
+        assert_eq!(rows[1].response_model, None);
+        assert_eq!(rows[1].model.as_deref(), Some("upstream-only-model"));
+    }
+
+    #[tokio::test]
+    async fn sse_normalizer_wrapping_usage_tracking_does_not_pollute_response_model() {
+        let (db, provider_id, api_key_id) = billing_db();
+        let mut ctx = streaming_log_ctx(&db, &provider_id, &api_key_id);
+        ctx.request_model = Some("grok-4.5".to_string());
+        ctx.upstream_request_model = Some("grok-4.5".to_string());
+
+        let chunks = vec![axum::body::Bytes::from_static(
+            b"data: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n\
+              data:[DONE]\n\n",
+        )];
+        let inner = futures::stream::iter(
+            chunks
+                .into_iter()
+                .map(Ok::<_, reqwest::Error>)
+                .collect::<Vec<_>>(),
+        );
+        let tracking = UsageTrackingStream {
+            inner,
+            accumulator: usage_parser::StreamUsageAccumulator::new(),
+            log_ctx: Some(ctx),
+            console_ctx: None,
+            finished: false,
+            content_encoding: String::new(),
+            detail_capture: false,
+            capture_buffer: Vec::new(),
+            capture_truncated: false,
+            _request_permits: None,
+        };
+        let mut outgoing = SseModelNormalizingStream::new(tracking, Some("grok-4.5".to_string()));
+        let mut collected = Vec::new();
+        while let Some(chunk) = futures::StreamExt::next(&mut outgoing).await {
+            collected.extend_from_slice(&chunk.unwrap());
+        }
+        let text = String::from_utf8(collected).unwrap();
+        assert!(text.contains("\"model\":\"grok-4.5\""));
+
+        let rows = db.lock().unwrap().request_log_list_all().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].upstream_request_model.as_deref(), Some("grok-4.5"));
+        assert_eq!(rows[0].response_model, None);
+        assert_eq!(rows[0].model.as_deref(), Some("grok-4.5"));
     }
 }

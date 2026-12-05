@@ -676,6 +676,10 @@ pub struct RequestLog {
     pub session_id: Option<String>,
     pub model: Option<String>,
     pub request_model: Option<String>,
+    #[serde(default)]
+    pub upstream_request_model: Option<String>,
+    #[serde(default)]
+    pub response_model: Option<String>,
     /// Recognized request purpose; absent on historical/unclassified requests.
     #[serde(default)]
     pub request_kind: Option<String>,
@@ -812,6 +816,10 @@ pub struct RecentRequestLogDisplay {
     #[serde(default)]
     pub request_id: Option<String>,
     pub model: Option<String>,
+    #[serde(default)]
+    pub upstream_request_model: Option<String>,
+    #[serde(default)]
+    pub response_model: Option<String>,
     pub key_alias: Option<String>,
     pub provider_name: Option<String>,
     pub project_name: Option<String>,

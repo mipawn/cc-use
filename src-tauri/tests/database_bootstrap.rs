@@ -45,6 +45,8 @@ fn request_logs_records_request_outcome() {
 
     assert!(columns.contains(&"outcome".to_string()));
     assert!(columns.contains(&"error_message".to_string()));
+    assert!(columns.contains(&"upstream_request_model".to_string()));
+    assert!(columns.contains(&"response_model".to_string()));
 }
 
 /// v3.7.0 stops displaying and calculating cost, but preserves existing cost
@@ -96,20 +98,41 @@ fn migration_preserves_legacy_cost_data() {
     assert!(columns.contains(&"total_cost_usd".to_string()));
     assert!(columns.contains(&"cost_multiplier".to_string()));
     assert!(columns.contains(&"outcome".to_string()));
+    assert!(columns.contains(&"upstream_request_model".to_string()));
+    assert!(columns.contains(&"response_model".to_string()));
 
-    // Token data survives, and pre-existing rows are backfilled as success.
-    let (input, output, cost, outcome): (i64, i64, f64, Option<String>) = db
+    // Token data survives, pre-existing rows are backfilled as success,
+    // and new model columns remain NULL on legacy rows.
+    let (input, output, cost, outcome, upstream_request_model, response_model): (
+        i64,
+        i64,
+        f64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = db
         .conn
         .query_row(
-            "SELECT input_tokens, output_tokens, total_cost_usd, outcome FROM request_logs WHERE id = 'legacy-1'",
+            "SELECT input_tokens, output_tokens, total_cost_usd, outcome, upstream_request_model, response_model FROM request_logs WHERE id = 'legacy-1'",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
         )
         .unwrap();
     assert_eq!(input, 100);
     assert_eq!(output, 50);
     assert!((cost - 1.23).abs() < 1e-9);
     assert_eq!(outcome.as_deref(), Some("success"));
+    assert_eq!(upstream_request_model, None);
+    assert_eq!(response_model, None);
     drop(db);
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(path.with_extension("db-wal"));

@@ -48,6 +48,7 @@ import {
   getRequestCacheSummary,
 } from '../utils/formatTokens'
 import { formatOutputSpeed, formatRequestDuration } from '../utils/formatPerformance'
+import { MISSING_MODEL_DISPLAY, resolveRequestModels } from '../utils/requestModels'
 import UsageTimeRangePicker from '../components/usage/UsageTimeRangePicker'
 import DailyModelUsageChart from '../components/usage/DailyModelUsageChart'
 import styles from './Statistics.module.css'
@@ -229,21 +230,43 @@ export default function Statistics({ embedded = false }: { embedded?: boolean })
       title: t('statistics.model'),
       dataIndex: 'model',
       key: 'model',
-      render: (value: string | null, record: RecentRequestLogDisplay) => (
-        <Space size={4} style={{ maxWidth: '100%' }}>
-          {/* The model name yields space first; the label must stay visible. */}
-          <Text ellipsis style={{ maxWidth: 160, fontSize: 12 }}>
-            {value || '—'}
-          </Text>
-          {record.requestKind === 'auto_mode' && (
-            <Tooltip title={t('statistics.autoModeRequestHint')}>
-              <Tag color='gold' style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '16px' }}>
-                Auto
-              </Tag>
-            </Tooltip>
-          )}
-        </Space>
-      ),
+      render: (_: string | null, record: RecentRequestLogDisplay) => {
+        const models = resolveRequestModels(record)
+        const modelTooltip = (
+          <div>
+            <div>{`${t('statistics.upstreamRequestModel')}: ${models.upstreamRequestModel ?? MISSING_MODEL_DISPLAY}`}</div>
+            <div>{`${t('statistics.responseModel')}: ${models.responseModel ?? MISSING_MODEL_DISPLAY}`}</div>
+          </div>
+        )
+        return (
+          <div>
+            <Space size={4} style={{ maxWidth: '100%' }}>
+              {/* The model name yields space first; the label must stay visible. */}
+              <Tooltip title={modelTooltip}>
+                <Text ellipsis style={{ maxWidth: 160, fontSize: 12 }}>
+                  {models.primaryModel}
+                </Text>
+              </Tooltip>
+              {record.requestKind === 'auto_mode' && (
+                <Tooltip title={t('statistics.autoModeRequestHint')}>
+                  <Tag color='gold' style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '16px' }}>
+                    Auto
+                  </Tag>
+                </Tooltip>
+              )}
+            </Space>
+            {models.secondaryKind !== null && (
+              <Tooltip title={modelTooltip}>
+                <Text type='secondary' ellipsis style={{ ...CELL_LABEL_STYLE, maxWidth: 180 }}>
+                  {models.secondaryKind === 'upstream'
+                    ? `${t('statistics.upstreamRequestModelShort')} ${models.secondaryValue}`
+                    : `${t('statistics.responseModelShort')} ${models.secondaryValue}`}
+                </Text>
+              </Tooltip>
+            )}
+          </div>
+        )
+      },
     },
     {
       title: t('statistics.route'),

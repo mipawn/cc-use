@@ -293,6 +293,8 @@ impl Database {
                 session_id TEXT,
                 model TEXT,
                 request_model TEXT,
+                upstream_request_model TEXT,
+                response_model TEXT,
                 request_kind TEXT,
                 request_id TEXT,
                 input_tokens INTEGER DEFAULT 0,
@@ -810,6 +812,9 @@ impl Database {
             // generation whose completion step reported an API error.
             "ALTER TABLE antigravity_usage_events ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE antigravity_usage_events ADD COLUMN failed INTEGER NOT NULL DEFAULT 0",
+            // Upstream request model (post-mapping) and actual upstream response model.
+            "ALTER TABLE request_logs ADD COLUMN upstream_request_model TEXT",
+            "ALTER TABLE request_logs ADD COLUMN response_model TEXT",
         ];
 
         for stmt in &alter_statements {

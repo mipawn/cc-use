@@ -80,7 +80,8 @@ const UNIFIED_LEDGER_CTE: &str = "
 WITH unified_logs AS (
     SELECT
         id, provider_id, api_key_id, project_id, session_id,
-        model, request_model, input_tokens, output_tokens,
+        model, request_model, upstream_request_model, response_model,
+        input_tokens, output_tokens,
         cache_read_tokens, cache_creation_tokens,
         latency_ms, first_token_ms, last_token_ms,
         status_code, error_message, is_streaming, created_at,
@@ -95,6 +96,8 @@ WITH unified_logs AS (
         NULL, NULL, NULL, NULL, -- provider_id, api_key_id, project_id, session_id
         model,
         NULL AS request_model,
+        NULL AS upstream_request_model,
+        NULL AS response_model,
         input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
         total_ms AS latency_ms,
         ttft_ms AS first_token_ms,
@@ -292,7 +295,8 @@ impl Database {
     pub fn request_log_list_all(&self) -> Result<Vec<RequestLog>, rusqlite::Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, provider_id, api_key_id, project_id, session_id,
-                    model, request_model, input_tokens, output_tokens,
+                    model, request_model, upstream_request_model, response_model,
+                    input_tokens, output_tokens,
                     cache_read_tokens, cache_creation_tokens,
                     latency_ms, first_token_ms, status_code, error_message,
                     is_streaming, created_at,
@@ -301,7 +305,7 @@ impl Database {
         )?;
 
         let rows = stmt.query_map([], |row| {
-            let is_streaming: i32 = row.get(15)?;
+            let is_streaming: i32 = row.get(17)?;
             Ok(RequestLog {
                 id: row.get(0)?,
                 provider_id: row.get(1)?,
@@ -310,23 +314,25 @@ impl Database {
                 session_id: row.get(4)?,
                 model: row.get(5)?,
                 request_model: row.get(6)?,
-                input_tokens: row.get(7)?,
-                output_tokens: row.get(8)?,
-                cache_read_tokens: row.get(9)?,
-                cache_creation_tokens: row.get(10)?,
-                latency_ms: row.get(11)?,
-                first_token_ms: row.get(12)?,
-                last_token_ms: row.get(23)?,
-                status_code: row.get(13)?,
-                error_message: row.get(14)?,
+                upstream_request_model: row.get(7)?,
+                response_model: row.get(8)?,
+                input_tokens: row.get(9)?,
+                output_tokens: row.get(10)?,
+                cache_read_tokens: row.get(11)?,
+                cache_creation_tokens: row.get(12)?,
+                latency_ms: row.get(13)?,
+                first_token_ms: row.get(14)?,
+                last_token_ms: row.get(25)?,
+                status_code: row.get(15)?,
+                error_message: row.get(16)?,
                 is_streaming: is_streaming != 0,
-                created_at: row.get(16)?,
-                key_alias: row.get(17)?,
-                provider_name: row.get(18)?,
-                project_name: row.get(19)?,
-                outcome: row.get(20)?,
-                request_kind: row.get(21)?,
-                request_id: row.get(22)?,
+                created_at: row.get(18)?,
+                key_alias: row.get(19)?,
+                provider_name: row.get(20)?,
+                project_name: row.get(21)?,
+                outcome: row.get(22)?,
+                request_kind: row.get(23)?,
+                request_id: row.get(24)?,
             })
         })?;
 
@@ -336,14 +342,16 @@ impl Database {
     pub fn request_log_create(&self, log: &RequestLog) -> Result<(), rusqlite::Error> {
         self.conn.execute(
             "INSERT INTO request_logs (id, provider_id, api_key_id, project_id, session_id,
-                model, request_model, input_tokens, output_tokens, cache_read_tokens,
+                model, request_model, upstream_request_model, response_model,
+                input_tokens, output_tokens, cache_read_tokens,
                 cache_creation_tokens, latency_ms, first_token_ms, status_code, error_message,
                 is_streaming, created_at, key_alias, provider_name, project_name, outcome, request_kind,
                 request_id, last_token_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
             rusqlite::params![
                 log.id, log.provider_id, log.api_key_id, log.project_id, log.session_id,
-                log.model, log.request_model, log.input_tokens, log.output_tokens,
+                log.model, log.request_model, log.upstream_request_model, log.response_model,
+                log.input_tokens, log.output_tokens,
                 log.cache_read_tokens, log.cache_creation_tokens,
                 log.latency_ms, log.first_token_ms, log.status_code, log.error_message,
                 if log.is_streaming { 1i32 } else { 0i32 }, log.created_at,
@@ -357,11 +365,12 @@ impl Database {
     pub fn request_log_upsert(&self, log: &RequestLog) -> Result<(), rusqlite::Error> {
         self.conn.execute(
             "INSERT OR REPLACE INTO request_logs (id, provider_id, api_key_id, project_id, session_id,
-                model, request_model, input_tokens, output_tokens, cache_read_tokens,
+                model, request_model, upstream_request_model, response_model,
+                input_tokens, output_tokens, cache_read_tokens,
                 cache_creation_tokens, latency_ms, first_token_ms, status_code, error_message,
                 is_streaming, created_at, key_alias, provider_name, project_name, outcome, request_kind,
                 request_id, last_token_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
             rusqlite::params![
                 log.id,
                 log.provider_id,
@@ -370,6 +379,8 @@ impl Database {
                 log.session_id,
                 log.model,
                 log.request_model,
+                log.upstream_request_model,
+                log.response_model,
                 log.input_tokens,
                 log.output_tokens,
                 log.cache_read_tokens,
@@ -835,7 +846,8 @@ impl Database {
         scope.values.push(page_size.into());
         scope.values.push(offset.into());
         let mut stmt = self.conn.prepare(&format!(
-            "{} SELECT r.id, r.model, COALESCE(r.key_alias, k.alias), COALESCE(r.provider_name, p.name),
+            "{} SELECT r.id, r.model, r.upstream_request_model, r.response_model,
+                        COALESCE(r.key_alias, k.alias), COALESCE(r.provider_name, p.name),
                         COALESCE(
                             r.project_name,
                             pr.name,
@@ -864,27 +876,29 @@ impl Database {
                 Ok(RecentRequestLogDisplay {
                     id: row.get(0)?,
                     model: row.get(1)?,
-                    key_alias: row.get(2)?,
-                    provider_name: row.get(3)?,
-                    project_name: row.get(4)?,
-                    input_tokens: row.get(5)?,
-                    output_tokens: row.get(6)?,
-                    cache_read_tokens: row.get(7)?,
-                    cache_creation_tokens: row.get(8)?,
-                    latency_ms: row.get(9)?,
-                    status_code: row.get(10)?,
-                    outcome: row.get(11)?,
-                    error_message: row.get(12)?,
-                    created_at: row.get(13)?,
-                    request_kind: row.get(14)?,
-                    request_id: row.get(15)?,
-                    first_token_ms: row.get(16)?,
-                    output_tokens_per_second: row.get(17)?,
-                    source: row.get(18)?,
-                    thinking_tokens: row.get(19)?,
-                    response_tokens: row.get(20)?,
-                    generation_ms: row.get(21)?,
-                    retry_count: row.get(22)?,
+                    upstream_request_model: row.get(2)?,
+                    response_model: row.get(3)?,
+                    key_alias: row.get(4)?,
+                    provider_name: row.get(5)?,
+                    project_name: row.get(6)?,
+                    input_tokens: row.get(7)?,
+                    output_tokens: row.get(8)?,
+                    cache_read_tokens: row.get(9)?,
+                    cache_creation_tokens: row.get(10)?,
+                    latency_ms: row.get(11)?,
+                    status_code: row.get(12)?,
+                    outcome: row.get(13)?,
+                    error_message: row.get(14)?,
+                    created_at: row.get(15)?,
+                    request_kind: row.get(16)?,
+                    request_id: row.get(17)?,
+                    first_token_ms: row.get(18)?,
+                    output_tokens_per_second: row.get(19)?,
+                    source: row.get(20)?,
+                    thinking_tokens: row.get(21)?,
+                    response_tokens: row.get(22)?,
+                    generation_ms: row.get(23)?,
+                    retry_count: row.get(24)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -987,6 +1001,8 @@ mod tests {
             session_id: None,
             model: Some("gpt-5.5".into()),
             request_model: Some("gpt-5.5".into()),
+            upstream_request_model: None,
+            response_model: None,
             request_kind: None,
             request_id: Some(format!("req-{id}")),
             input_tokens: 10,
@@ -2793,5 +2809,85 @@ mod tests {
         assert!(UNIFIED_LEDGER_CTE.contains("FROM request_logs"));
         // The speed denominator has to stay exactly generation_ms.
         assert!(UNIFIED_LEDGER_CTE.contains("THEN ttft_ms + generation_ms END AS last_token_ms"));
+    }
+
+    #[test]
+    fn request_log_persists_and_projects_upstream_and_response_models() {
+        let db = Database::new_in_memory().unwrap();
+        let now = chrono::Utc::now().to_rfc3339();
+
+        let mut mapped = mk_billable_log("mapped", now.clone());
+        mapped.model = Some("claude-sonnet-4-5-20250929".into());
+        mapped.request_model = Some("claude-sonnet-4-5".into());
+        mapped.upstream_request_model = Some("vendor/claude-sonnet".into());
+        mapped.response_model = Some("claude-sonnet-4-5-20250929".into());
+        db.request_log_create(&mapped).unwrap();
+
+        let mut legacy = mk_billable_log("legacy", now.clone());
+        legacy.model = Some("gpt-4o".into());
+        legacy.request_model = Some("gpt-4o".into());
+        legacy.upstream_request_model = None;
+        legacy.response_model = None;
+        db.request_log_create(&legacy).unwrap();
+
+        let mut upserted = legacy.clone();
+        upserted.upstream_request_model = Some("gpt-4o-upstream".into());
+        upserted.response_model = Some("gpt-4o-2024-11-20".into());
+        db.request_log_upsert(&upserted).unwrap();
+
+        let all = db.request_log_list_all().unwrap();
+        let mapped_row = all.iter().find(|r| r.id == "mapped").unwrap();
+        assert_eq!(
+            mapped_row.upstream_request_model.as_deref(),
+            Some("vendor/claude-sonnet")
+        );
+        assert_eq!(
+            mapped_row.response_model.as_deref(),
+            Some("claude-sonnet-4-5-20250929")
+        );
+        let upserted_row = all.iter().find(|r| r.id == "legacy").unwrap();
+        assert_eq!(
+            upserted_row.upstream_request_model.as_deref(),
+            Some("gpt-4o-upstream")
+        );
+        assert_eq!(
+            upserted_row.response_model.as_deref(),
+            Some("gpt-4o-2024-11-20")
+        );
+
+        let mut historical = mk_billable_log("historical", now.clone());
+        historical.model = Some("claude-3-5-haiku".into());
+        db.request_log_create(&historical).unwrap();
+
+        let ag_time = ag_now();
+        seed_antigravity(
+            &db,
+            AntigravitySource::Desktop,
+            "conv-1",
+            vec![antigravity_event("resp-1", &ag_time, 100, 50, 0, 50, 200)],
+        );
+
+        let recent = db
+            .request_log_get_recent_paginated("all", 1, 10)
+            .unwrap()
+            .items;
+        let recent_mapped = recent.iter().find(|r| r.id == "mapped").unwrap();
+        assert_eq!(
+            recent_mapped.upstream_request_model.as_deref(),
+            Some("vendor/claude-sonnet")
+        );
+        assert_eq!(
+            recent_mapped.response_model.as_deref(),
+            Some("claude-sonnet-4-5-20250929")
+        );
+        let recent_historical = recent.iter().find(|r| r.id == "historical").unwrap();
+        assert_eq!(recent_historical.upstream_request_model, None);
+        assert_eq!(recent_historical.response_model, None);
+        let recent_ag = recent
+            .iter()
+            .find(|r| r.source.as_deref() == Some("antigravity_desktop"))
+            .unwrap();
+        assert_eq!(recent_ag.upstream_request_model, None);
+        assert_eq!(recent_ag.response_model, None);
     }
 }

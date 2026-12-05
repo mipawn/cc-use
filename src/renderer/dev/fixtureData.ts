@@ -266,6 +266,12 @@ export function seedFixture(scenario: FixtureScenario, now: Date) {
     date.setHours(12, i % 60, 0, 0)
     const failed = i % 9 === 0
     const providerId = i % 2 ? 'provider-account' : 'provider-usd'
+    const upstreamRequestModel = i % 2 ? 'grok-fixture' : 'claude-sonnet-5'
+    const responseModel = failed
+      ? null
+      : i % 4 === 0
+        ? 'claude-sonnet-5-20260901'
+        : upstreamRequestModel
     return {
       id: `log-${i + 1}`,
       requestId: `request-${i + 1}`,
@@ -273,7 +279,9 @@ export function seedFixture(scenario: FixtureScenario, now: Date) {
       providerId,
       apiKeyId: i % 2 ? 'key-account' : 'key-usd',
       instanceId: `instance-${(i % 2) + 1}`,
-      model: i % 2 ? 'grok-fixture' : 'claude-sonnet-5',
+      model: responseModel ?? upstreamRequestModel,
+      upstreamRequestModel,
+      responseModel,
       keyAlias: i % 2 ? keys[2].alias : keys[0].alias,
       providerName: providers[i % 2].name,
       projectName: 'cc-use',

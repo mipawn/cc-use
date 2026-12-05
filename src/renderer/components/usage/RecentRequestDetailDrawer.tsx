@@ -9,6 +9,7 @@ import {
   getRequestCacheSummary,
 } from '../../utils/formatTokens'
 import { formatOutputSpeed, formatRequestDuration } from '../../utils/formatPerformance'
+import { MISSING_MODEL_DISPLAY, resolveRequestModels } from '../../utils/requestModels'
 
 const { Text } = Typography
 
@@ -36,6 +37,7 @@ export default function RecentRequestDetailDrawer({
     ? record.inputTokens + record.outputTokens + record.cacheReadTokens + record.cacheCreationTokens
     : 0
   const cache = record ? getRequestCacheSummary(record) : null
+  const models = record ? resolveRequestModels(record) : null
   // Antigravity rows report a pure generation span instead of proxy latency.
   const antigravity = isAntigravitySource(record?.source)
   const sourceLabel = t(`observation.sources.${record?.source ?? 'proxy'}`)
@@ -75,7 +77,7 @@ export default function RecentRequestDetailDrawer({
             <Tag color={record.outcome === 'success' ? 'green' : 'red'}>
               {record.statusCode ?? record.outcome ?? '-'}
             </Tag>
-            <Text strong>{record.model || '—'}</Text>
+            <Text strong>{models?.primaryModel ?? MISSING_MODEL_DISPLAY}</Text>
             {record.requestKind === 'auto_mode' && <Tag color='gold'>Auto mode</Tag>}
             <Text type='secondary'>{formatRequestDuration(durationMs)}</Text>
           </Space>
@@ -105,6 +107,16 @@ export default function RecentRequestDetailDrawer({
             )}
             <Descriptions.Item label={t('statistics.time')}>
               {new Date(record.createdAt).toLocaleString()}
+            </Descriptions.Item>
+            <Descriptions.Item label={t('statistics.upstreamRequestModel')}>
+              <Text style={{ wordBreak: 'break-all' }}>
+                {models?.upstreamRequestModel ?? MISSING_MODEL_DISPLAY}
+              </Text>
+            </Descriptions.Item>
+            <Descriptions.Item label={t('statistics.responseModel')}>
+              <Text style={{ wordBreak: 'break-all' }}>
+                {models?.responseModel ?? MISSING_MODEL_DISPLAY}
+              </Text>
             </Descriptions.Item>
             <Descriptions.Item label={t('statistics.route')}>
               {[record.providerName || '-', record.keyAlias || '-'].join(' / ')}

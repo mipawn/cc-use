@@ -886,6 +886,8 @@ export interface RequestLog {
   sessionId: string | null
   model: string | null
   requestModel: string | null
+  upstreamRequestModel?: string | null
+  responseModel?: string | null
   requestKind?: 'auto_mode' | null
   /** v3.10.0: proxy request id, shared with console events and audit rows. */
   requestId?: string | null
@@ -1196,6 +1198,8 @@ export interface RecentRequestLogDisplay {
   /** v3.10.0: proxy request id, shared with console events and audit rows. */
   requestId?: string | null
   model: string | null
+  upstreamRequestModel?: string | null
+  responseModel?: string | null
   keyAlias: string | null
   providerName: string | null
   projectName: string | null

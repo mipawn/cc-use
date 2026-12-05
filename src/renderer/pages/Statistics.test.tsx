@@ -404,3 +404,127 @@ it('shows per-request cache hit rate and read/creation details in the list and d
     container.remove()
   }
 })
+
+it('shows upstream request model and response model in the list and drawer with missing fallbacks', async () => {
+  mockGetRecentPaginated.mockResolvedValueOnce({
+    items: [
+      {
+        id: 'mapped-model',
+        source: 'proxy',
+        model: 'claude-sonnet-4-5-20250929',
+        upstreamRequestModel: 'vendor/claude-sonnet',
+        responseModel: 'claude-sonnet-4-5-20250929',
+        outcome: 'success',
+      },
+      {
+        id: 'same-model',
+        source: 'proxy',
+        model: 'gpt-5.5',
+        upstreamRequestModel: 'gpt-5.5',
+        responseModel: 'gpt-5.5',
+        outcome: 'success',
+      },
+      {
+        id: 'upstream-only',
+        source: 'proxy',
+        model: 'gpt-5.5-codex',
+        upstreamRequestModel: 'gpt-5.5-codex',
+        responseModel: null,
+        outcome: 'upstream_error',
+        statusCode: 502,
+      },
+      {
+        id: 'historical-or-ag',
+        source: 'antigravity_desktop',
+        model: 'Gemini 4 Neon',
+        upstreamRequestModel: null,
+        responseModel: null,
+        outcome: 'success',
+      },
+    ].map((row) => ({
+      inputTokens: 10,
+      outputTokens: 5,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      latencyMs: 100,
+      firstTokenMs: null,
+      outputTokensPerSecond: null,
+      createdAt: '2026-09-08T00:00:00Z',
+      ...row,
+    })),
+    page: 1,
+    pageSize: 10,
+    total: 4,
+  })
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const drawerValueFor = (label: string) => {
+    const headers = Array.from(document.querySelectorAll('.ant-drawer-body th'))
+    const header = headers.find((cell) => cell.textContent === label)
+    return header?.nextElementSibling?.textContent ?? ''
+  }
+  try {
+    await act(async () => {
+      root.render(
+        <StyleProvider layer>
+          <ConfigProvider>
+            <MemoryRouter>
+              <Statistics />
+            </MemoryRouter>
+          </ConfigProvider>
+        </StyleProvider>,
+      )
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    const mappedCell = container
+      .querySelector('[data-row-key="mapped-model"]')
+      ?.querySelectorAll('td')[1]
+    expect(mappedCell?.textContent).toContain('claude-sonnet-4-5-20250929')
+    expect(mappedCell?.textContent).toContain('statistics.upstreamRequestModelShort vendor/claude-sonnet')
+
+    const sameCell = container.querySelector('[data-row-key="same-model"]')?.querySelectorAll('td')[1]
+    expect(sameCell?.textContent).toBe('gpt-5.5')
+
+    const upstreamOnlyCell = container
+      .querySelector('[data-row-key="upstream-only"]')
+      ?.querySelectorAll('td')[1]
+    expect(upstreamOnlyCell?.textContent).toContain('gpt-5.5-codex')
+    expect(upstreamOnlyCell?.textContent).toContain('statistics.responseModelShort —')
+
+    const historicalCell = container
+      .querySelector('[data-row-key="historical-or-ag"]')
+      ?.querySelectorAll('td')[1]
+    expect(historicalCell?.textContent).toBe('Gemini 4 Neon')
+
+    await act(async () => {
+      ;(container.querySelector('[data-row-key="mapped-model"] button') as HTMLButtonElement).click()
+    })
+    expect(drawerValueFor('statistics.upstreamRequestModel')).toBe('vendor/claude-sonnet')
+    expect(drawerValueFor('statistics.responseModel')).toBe('claude-sonnet-4-5-20250929')
+
+    await act(async () => {
+      ;(
+        container.querySelector('[data-row-key="upstream-only"] button') as HTMLButtonElement
+      ).click()
+    })
+    expect(drawerValueFor('statistics.upstreamRequestModel')).toBe('gpt-5.5-codex')
+    expect(drawerValueFor('statistics.responseModel')).toBe('—')
+
+    await act(async () => {
+      ;(
+        container.querySelector('[data-row-key="historical-or-ag"] button') as HTMLButtonElement
+      ).click()
+    })
+    expect(drawerValueFor('statistics.upstreamRequestModel')).toBe('—')
+    expect(drawerValueFor('statistics.responseModel')).toBe('—')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  }
+})
