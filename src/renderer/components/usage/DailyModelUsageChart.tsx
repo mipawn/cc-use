@@ -24,16 +24,16 @@ import styles from './DailyModelUsageChart.module.css'
  */
 // Restore the stronger model colors used before the v3.12 workspace redesign.
 const MODEL_PALETTE = [
-  '#1677ff',
-  '#52c41a',
-  '#722ed1',
-  '#d48806',
-  '#13a8a8',
-  '#eb2f96',
-  '#fa541c',
-  '#2f54eb',
-  '#a0d911',
-  '#cf1322',
+  '#0EA58E',
+  '#38BDF8',
+  '#F5B041',
+  '#FB7185',
+  '#6366F1',
+  '#34D399',
+  '#F97316',
+  '#14B8A6',
+  '#A78BFA',
+  '#EF4444',
 ]
 
 interface DailyModelUsageChartProps {

@@ -123,14 +123,28 @@ export default function ClientProfileCard({
         <div className={styles.titleArea}>
           <h3 className={styles.title}>{profile.name}</h3>
           {isAppliedDesktop && (
-            <Tag color='green' icon={<CheckCircleOutlined />}>
+            <Tag
+              icon={<CheckCircleOutlined />}
+              style={{
+                background: 'var(--color-accent-soft)',
+                color: 'var(--color-accent-primary)',
+                borderColor: 'var(--color-accent-border)',
+              }}
+            >
               {t('profiles.activeDesktopBadge')}
             </Tag>
           )}
           {profile.isDefault &&
             (profile.clientKind === 'claude_code' || profile.clientKind === 'grok') && (
               <Tooltip title={t('profiles.cliDefaultTooltip')}>
-                <Tag color='blue' icon={<StarFilled />}>
+                <Tag
+                  icon={<StarFilled />}
+                  style={{
+                    background: 'var(--color-accent-soft)',
+                    color: 'var(--color-accent-primary)',
+                    borderColor: 'var(--color-accent-border)',
+                  }}
+                >
                   {t('profiles.cliDefaultBadge')}
                 </Tag>
               </Tooltip>
@@ -200,12 +214,10 @@ export default function ClientProfileCard({
         <Tag>{t('profiles.summaryModelsAll', { count: catalogCount })}</Tag>
 
         {profile.clientKind === 'claude_code' && claudePrimaryModel && (
-          <Tag color='geekblue'>
-            {t('profiles.summaryDefaultModel', { model: claudePrimaryModel })}
-          </Tag>
+          <Tag>{t('profiles.summaryDefaultModel', { model: claudePrimaryModel })}</Tag>
         )}
         {profile.clientKind === 'claude_code' && claudeTierCount > 0 && (
-          <Tag color={claudeTierCount === 4 ? 'green' : 'gold'}>
+          <Tag color={claudeTierCount === 4 ? 'success' : undefined}>
             {t('profiles.claudeTiersSummaryCount', { count: claudeTierCount })}
           </Tag>
         )}
@@ -214,15 +226,11 @@ export default function ClientProfileCard({
         )}
 
         {profile.clientKind === 'codex' && clientModelCfg.defaultModel && (
-          <Tag color='geekblue'>
-            {t('profiles.summaryDefaultModel', { model: clientModelCfg.defaultModel })}
-          </Tag>
+          <Tag>{t('profiles.summaryDefaultModel', { model: clientModelCfg.defaultModel })}</Tag>
         )}
 
         {profile.clientKind === 'grok' && clientModelCfg.defaultModel && (
-          <Tag color='geekblue'>
-            {t('profiles.summaryDefaultModel', { model: clientModelCfg.defaultModel })}
-          </Tag>
+          <Tag>{t('profiles.summaryDefaultModel', { model: clientModelCfg.defaultModel })}</Tag>
         )}
 
         {profile.clientKind === 'claude_desktop' &&
@@ -231,30 +239,24 @@ export default function ClientProfileCard({
             const label = `${role} → ${clientModelCfg.roles[role]}`
             return (
               <Tooltip key={role} title={label}>
-                <Tag color='geekblue'>{label}</Tag>
+                <Tag>{label}</Tag>
               </Tooltip>
             )
           })}
 
         {clientModelCfg.forwardMode === 'fixed' && clientModelCfg.upstreamModel ? (
-          <Tag color='purple'>
-            {t('profiles.summaryRewriteFixed', { model: clientModelCfg.upstreamModel })}
-          </Tag>
+          <Tag>{t('profiles.summaryRewriteFixed', { model: clientModelCfg.upstreamModel })}</Tag>
         ) : clientModelCfg.forwardMode === 'family' ? (
-          <Tag color='purple'>{t('profiles.summaryRewriteFamily')}</Tag>
+          <Tag>{t('profiles.summaryRewriteFamily')}</Tag>
         ) : (
           <Tag>{t('profiles.summaryPassthrough')}</Tag>
         )}
 
         {profile.clientKind === 'claude_code' && parsed.autoMode.enabled && (
-          <Tag color='cyan'>
-            {t('profiles.autoModeSummaryOn', { model: parsed.autoMode.model || 'auto' })}
-          </Tag>
+          <Tag>{t('profiles.autoModeSummaryOn', { model: parsed.autoMode.model || 'auto' })}</Tag>
         )}
 
-        {hasConnectionOverride && (
-          <Tag color='gold'>{t('profiles.connectionOverridden')}</Tag>
-        )}
+        {hasConnectionOverride && <Tag>{t('profiles.connectionOverridden')}</Tag>}
       </div>
 
       <div className={styles.footer}>

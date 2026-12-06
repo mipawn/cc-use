@@ -33,12 +33,13 @@ export default function ServiceStatusPill() {
       style={{
         display: 'flex',
         alignItems: 'center',
-        gap: 8,
-        height: 24,
+        gap: 7,
+        height: 26,
         padding: '0 10px',
-        borderRadius: 12,
-        background: 'var(--surface-nav-hover)',
-        fontSize: 12,
+        borderRadius: 999,
+        background: 'var(--surface-default)',
+        border: '1px solid var(--border-subtle)',
+        fontSize: 11.5,
         color: token.colorText,
         lineHeight: 1,
       }}
@@ -50,12 +51,23 @@ export default function ServiceStatusPill() {
             height: 6,
             borderRadius: '50%',
             background: dotColor,
+            boxShadow: status.isRunning
+              ? '0 0 0 3px var(--color-accent-soft)'
+              : 'none',
             display: 'inline-block',
           }}
         />
       </Tooltip>
       <span style={{ color: token.colorTextSecondary }}>{t('workspace.gateway')}</span>
-      <span style={{ fontVariantNumeric: 'tabular-nums' }}>:{status.port}</span>
+      <span
+        style={{
+          fontFamily: 'var(--font-mono)',
+          fontVariantNumeric: 'tabular-nums',
+          fontWeight: 500,
+        }}
+      >
+        :{status.port}
+      </span>
       <Tooltip title={t('settings.proxyRestart')}>
         <button
           type='button'

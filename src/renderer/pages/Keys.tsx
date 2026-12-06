@@ -627,7 +627,15 @@ export default function Keys() {
                           <Space size={6}>
                             <KeyOutlined />
                             <span>{t('keysWorkspace.tabKeys')}</span>
-                            <Badge count={selectedKeys.length} showZero color='default' />
+                            <Badge
+                              count={selectedKeys.length}
+                              showZero
+                              style={{
+                                backgroundColor: 'var(--surface-sunken)',
+                                color: 'var(--ant-color-text-secondary)',
+                                boxShadow: '0 0 0 1px var(--border-subtle)',
+                              }}
+                            />
                           </Space>
                         ),
                         children: (
@@ -739,7 +747,7 @@ export default function Keys() {
                                             <Tooltip
                                               title={refProfiles.map((p) => p.name).join('、')}
                                             >
-                                              <Tag icon={<AppstoreOutlined />} color='blue'>
+                                              <Tag icon={<AppstoreOutlined />}>
                                                 {t('keysWorkspace.usedByProfiles', {
                                                   count: refProfiles.length,
                                                 })}
@@ -752,7 +760,7 @@ export default function Keys() {
                                                 .map((g) => g.displayName)
                                                 .join('、')}
                                             >
-                                              <Tag icon={<ApiOutlined />} color='purple'>
+                                              <Tag icon={<ApiOutlined />}>
                                                 {t('keysWorkspace.usedByGateways', {
                                                   count: refGateways.length,
                                                 })}
@@ -821,7 +829,15 @@ export default function Keys() {
                           <Space size={6}>
                             <AppstoreOutlined />
                             <span>{t('keysWorkspace.tabCatalog')}</span>
-                            <Badge count={selectedCatalogCount} showZero color='default' />
+                            <Badge
+                              count={selectedCatalogCount}
+                              showZero
+                              style={{
+                                backgroundColor: 'var(--surface-sunken)',
+                                color: 'var(--ant-color-text-secondary)',
+                                boxShadow: '0 0 0 1px var(--border-subtle)',
+                              }}
+                            />
                           </Space>
                         ),
                         children: (

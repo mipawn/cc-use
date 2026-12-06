@@ -146,14 +146,14 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-ant-lg);
-  background: var(--surface-elevated);
+  border-radius: 10px;
+  background: var(--surface-default);
   overflow: hidden;
 }
 
 .summaryBar > :global(.ant-statistic) {
   min-width: 0;
-  padding: 20px 14px;
+  padding: 16px 14px;
   border-left: 1px solid var(--border-subtle);
 }
 .summaryBar > :global(.ant-statistic):first-child {

@@ -1,13 +1,13 @@
 const usageChartColors = {
-  input: '#1677ff',
-  output: '#5cdb9f',
-  cacheRead: '#36cfc9',
-  cacheCreation: '#ffc53d',
-  cacheRate: '#b37feb',
-  success: '#52c41a',
-  latency: '#ff7875',
-  firstToken: '#5cdbd3',
-  outputSpeed: '#597ef7',
+  input: '#0EA58E',
+  output: '#5EDBBE',
+  cacheRead: '#38BDF8',
+  cacheCreation: '#F5B041',
+  cacheRate: '#A78BFA',
+  success: '#0EA58E',
+  latency: '#E14D64',
+  firstToken: '#2DD4B8',
+  outputSpeed: '#0B8F7A',
 } as const
 
 export default usageChartColors

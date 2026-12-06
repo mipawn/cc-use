@@ -1,8 +1,8 @@
 .card {
-  border: 1px solid var(--ant-color-border-secondary);
-  border-radius: 12px;
-  padding: 16px;
-  background: var(--ant-color-bg-container);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 14px 16px;
+  background: var(--surface-default);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -12,7 +12,8 @@
 }
 
 .card:hover {
-  border-color: var(--ant-color-primary-border);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-sm);
 }
 
 .cardActiveDesktop {
@@ -50,8 +51,9 @@
   gap: 10px;
   flex-wrap: wrap;
   padding: 10px 12px;
-  border-radius: 8px;
-  background: var(--ant-color-fill-quaternary);
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-sunken);
 }
 
 .bindingLeft {

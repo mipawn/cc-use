@@ -43,6 +43,8 @@
 
 .gatewayCard {
   border-radius: var(--radius-ant-lg) !important;
+  border-color: var(--border-subtle) !important;
+  background: var(--surface-default) !important;
 }
 
 .cardHeading {

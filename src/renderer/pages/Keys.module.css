@@ -21,9 +21,9 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border: 1px solid var(--ant-color-border-secondary);
-  border-radius: var(--radius-card, 10px);
-  background: var(--ant-color-bg-container);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--surface-default);
   overflow: hidden;
 }
 
@@ -49,23 +49,27 @@
   align-items: center;
   gap: 10px;
   width: 100%;
-  padding: 10px;
-  margin-bottom: 4px;
+  padding: 8px 10px;
+  margin-bottom: 3px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: 7px;
   background: transparent;
   cursor: pointer;
   text-align: left;
-  transition: background 120ms ease, border-color 120ms ease;
+  transition:
+    background 120ms ease,
+    border-color 120ms ease,
+    box-shadow 120ms ease;
 }
 
 .railItem:hover {
-  background: var(--ant-color-fill-tertiary);
+  background: var(--surface-nav-hover);
 }
 
 .railItemActive {
-  background: var(--ant-color-primary-bg);
-  border-color: var(--ant-color-primary-border);
+  background: var(--surface-elevated);
+  border-color: transparent;
+  box-shadow: var(--shadow-nav-active);
 }
 
 .railItemInactive {
@@ -124,9 +128,9 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  border: 1px solid var(--ant-color-border-secondary);
-  border-radius: var(--radius-card, 10px);
-  background: var(--ant-color-bg-container);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--surface-elevated);
   overflow: hidden;
 }
 
@@ -134,9 +138,9 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 16px 20px 12px;
-  border-bottom: 1px solid var(--ant-color-border-secondary);
-  background: var(--surface-sunken, var(--ant-color-fill-quaternary));
+  padding: 14px 18px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-default);
 }
 
 .detailTitleRow {
@@ -234,18 +238,21 @@
 }
 
 .keyCard {
-  border: 1px solid var(--ant-color-border-secondary);
-  border-radius: 10px;
-  padding: 14px 16px;
-  background: var(--ant-color-bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 11px;
+  padding: 13px 15px;
+  background: var(--surface-default);
   display: flex;
   flex-direction: column;
   gap: 10px;
-  transition: border-color 120ms ease;
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease;
 }
 
 .keyCard:hover {
-  border-color: var(--ant-color-primary-border);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-sm);
 }
 
 .keyCardDisabled {
@@ -280,8 +287,9 @@
   flex-direction: column;
   gap: 6px;
   padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--ant-color-fill-quaternary);
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-sunken);
 }
 
 .keyQuotaHeader {

@@ -1,282 +1,260 @@
 .shell {
   display: flex;
+  flex-direction: column;
   height: 100dvh;
   overflow: hidden;
-  background: var(--surface-sidebar);
+  background: var(--surface-elevated);
   color: var(--ant-color-text);
 }
-.sidebar {
-  display: flex;
-  flex-direction: column;
-  width: 228px;
-  flex: 0 0 228px;
-  min-height: 0;
-  padding: 0 12px 14px;
-}
-.trafficSpace {
-  height: 48px;
-  flex-shrink: 0;
-}
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 10px 24px;
-}
-.brandMark {
-  display: block;
-  width: 32px;
-  height: 32px;
-  object-fit: contain;
-  flex-shrink: 0;
-}
-.brandName {
-  font-size: 16px;
-  font-weight: 650;
-  letter-spacing: -0.5px;
-}
-.navigation {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-}
-.group {
-  margin-top: 25px;
-}
-/* The gateway entry connects clients rather than showing observations, so it
-   sits outside both the management and the observation group. */
-.standalone {
-  margin-top: 0;
-}
-.groupLabel {
-  display: block;
-  padding: 0 12px 9px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--ant-color-text-tertiary);
-}
-/* Observation screens (statistics/console) are grouped in their own sunken
-   panel so they read as a separate section from provider/key management. */
-.observationGroup {
-  margin-top: 12px;
-}
-.observationGroup .groupLabel {
-  padding-inline: 12px;
-}
-.navItem {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-height: 40px;
-  margin-bottom: 3px;
-  padding: 9px 12px;
-  border-radius: 8px;
-  color: var(--ant-color-text-secondary);
-  text-decoration: none;
-  font-size: 14px;
-  line-height: 22px;
-  transition:
-    background 140ms ease,
-    color 140ms ease;
-}
-.navItem:hover {
-  background: var(--surface-nav-hover);
-  color: var(--ant-color-text);
-}
-.navItem[aria-current='page'] {
-  background: var(--surface-nav-active);
-  color: var(--color-nav-active);
-  font-weight: 600;
-}
-.navIcon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  flex: 0 0 22px;
-  font-size: 15px;
-}
-.navLabel {
-  display: inline-flex;
-  align-items: center;
-  min-height: 22px;
-  line-height: 22px;
-}
-.navIcon img {
-  width: 18px;
-  height: 18px;
-  object-fit: contain;
-}
-.footer {
-  padding-top: 12px;
-  border-top: 1px solid var(--border-subtle);
-}
-.main {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-}
-.titlebar {
+
+.topBar {
   height: 48px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 22px 0 12px;
-  gap: 12px;
+  gap: 16px;
+  padding: 0 18px 0 84px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-elevated);
   user-select: none;
 }
-.breadcrumb {
+
+.topBarLeft {
   display: flex;
   align-items: center;
-  gap: 12px;
   min-width: 0;
-  color: var(--ant-color-text-secondary);
-  font-size: 12px;
+  flex-shrink: 0;
 }
-.breadcrumbTitle {
+
+.brandLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  text-decoration: none;
   color: var(--ant-color-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+.brandMark {
+  display: block;
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.brandName {
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.35px;
+}
+
+.topNav {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.topNav::-webkit-scrollbar {
+  display: none;
+}
+
+.topNavItem {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 48px;
+  padding: 0 4px;
+  color: var(--ant-color-text-secondary);
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 500;
   white-space: nowrap;
+  transition: color 140ms ease;
 }
-.separator {
-  color: var(--ant-color-text-quaternary);
+
+.topNavItem:hover {
+  color: var(--ant-color-text);
 }
-.iconButton {
-  width: 28px;
-  height: 28px;
+
+.topNavItem[aria-current='page'] {
+  color: var(--ant-color-text);
+  font-weight: 600;
+}
+
+.topNavItem[aria-current='page']::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+  width: 18px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--color-accent-primary);
+}
+
+.topBarRight {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.cmdButton {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-default);
+  color: var(--ant-color-text-secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex-shrink: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ant-color-text-secondary);
   cursor: pointer;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
 }
-.iconButton:hover {
-  background: var(--surface-nav-active);
+
+.cmdButton:hover {
+  background: var(--surface-sunken);
+  border-color: var(--border-default);
   color: var(--ant-color-text);
 }
+
+.cmdShortcut {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+}
+
 .content {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
   min-width: 0;
-  margin: 0 10px 10px 0;
-  padding: 28px 32px;
+  padding: 22px 30px;
   overflow: hidden;
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
   background: var(--surface-elevated);
 }
-.collapsed .sidebar {
-  width: 64px;
-  flex-basis: 64px;
-  padding-inline: 8px;
+
+.subWorkspace {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  gap: 14px;
 }
-.collapsed .brand {
-  padding: 6px 9px 24px;
+
+.subNav {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
 }
-.collapsed .brandName,
-.collapsed .navLabel,
-.collapsed .groupLabel {
-  display: none;
+
+.subNavItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--surface-default);
+  border: 1px solid var(--border-subtle);
+  color: var(--ant-color-text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-decoration: none;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
 }
-.collapsed .navItem {
+
+.subNavItem:hover {
+  background: var(--surface-sunken);
+  color: var(--ant-color-text);
+}
+
+.subNavItem[aria-current='page'] {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent-border);
+  color: var(--color-accent-primary);
+  font-weight: 600;
+}
+
+.subNavIcon {
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
-  padding-inline: 8px;
+  width: 15px;
+  height: 15px;
 }
-.collapsed .group {
-  margin-top: 18px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border-subtle);
+
+.subNavIcon img {
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
 }
-.collapsed .standalone {
-  margin-top: 0;
-  padding-top: 0;
-  border-top: 0;
+
+.subWorkspaceBody {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
 }
-/* Keep the observation panel if there is room, but shrink its inner padding so
-   the icon-only nav items stay centered in the collapsed rail. */
-.collapsed .observationGroup {
-  margin-top: 0;
-  padding: 0 4px 4px;
-  border-top: 0;
-}
-.collapsed .observationGroup .navItem {
-  padding-inline: 4px;
-}
-.navItem:focus-visible,
-.iconButton:focus-visible {
+
+.topNavItem:focus-visible,
+.cmdButton:focus-visible,
+.subNavItem:focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
 }
-@media (max-width: 1000px) {
-  .sidebar {
-    width: 204px;
-    flex-basis: 204px;
+
+@media (max-width: 900px) {
+  .topBar {
+    padding: 0 12px 0 80px;
+    gap: 10px;
   }
+
+  .brandName {
+    display: none;
+  }
+
+  .topNav {
+    gap: 12px;
+  }
+
   .content {
-    padding: 22px;
+    padding: 18px 18px;
   }
 }
-@media (max-width: 700px) {
-  .iconButton {
+
+@media (max-width: 640px) {
+  .cmdButton {
     display: none;
   }
-  .sidebar {
-    width: 60px;
-    flex-basis: 60px;
-    padding-inline: 6px;
+
+  .topNav {
+    gap: 8px;
   }
-  .brand {
-    padding: 6px 9px 24px;
+
+  .topNavItem {
+    font-size: 12.5px;
+    padding: 0 2px;
   }
-  .brandName,
-  .navLabel,
-  .groupLabel {
-    display: none;
-  }
-  .navItem {
-    justify-content: center;
-    padding-inline: 8px;
-  }
-  .group {
-    margin-top: 18px;
-    padding-top: 12px;
-    border-top: 1px solid var(--border-subtle);
-  }
-  .standalone {
-    margin-top: 0;
-    padding-top: 0;
-    border-top: 0;
-  }
-  .observationGroup {
-    margin-top: 0;
-    padding: 0 4px 4px;
-    border-top: 0;
-  }
-  .observationGroup .navItem {
-    padding-inline: 4px;
-  }
+
   .content {
-    padding: 18px 16px;
-    margin-right: 6px;
-    margin-bottom: 6px;
-  }
-  .breadcrumb > span:first-of-type,
-  .separator {
-    display: none;
-  }
-  .titlebar {
-    padding-right: 12px;
+    padding: 14px 14px;
   }
 }

@@ -2,8 +2,9 @@ import { getApi } from './api'
 import { HashRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { theme, App as AntdApp, Alert, Button, Modal } from 'antd'
 import { useState, useEffect, useCallback } from 'react'
-import Sidebar from './components/layout/Sidebar'
-import TitleBar from './components/layout/TitleBar'
+import TopNavBar from './components/layout/TopNavBar'
+import ClientSubNav from './components/layout/ClientSubNav'
+import CommandPalette from './components/layout/CommandPalette'
 import Dashboard from './pages/Dashboard'
 import Statistics from './pages/Statistics'
 import ActivityPage from './pages/ActivityPage'
@@ -172,14 +173,17 @@ function AppContent() {
   const { t } = useTranslation()
   const { token } = theme.useToken()
   const { message } = AntdApp.useApp()
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(
-    () => localStorage.getItem('sidebarCollapsed') === 'true',
-  )
+  const [commandOpen, setCommandOpen] = useState(false)
   useAntdTokenSync()
   setGlobalMessage(message)
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setCommandOpen((prev) => !prev)
+        return
+      }
       if (!e.metaKey || e.key.toLowerCase() !== 'r') return
       e.preventDefault()
       // ⌘⇧R stays an explicit hard reload; ⌘R only re-reads the current page so
@@ -197,22 +201,14 @@ function AppContent() {
   }, [message, t])
 
   return (
-    <div className={`${layoutStyles.shell} ${sidebarCollapsed ? layoutStyles.collapsed : ''}`}>
-      <Sidebar />
-      <div className={layoutStyles.main}>
-        <TitleBar
-          collapsed={sidebarCollapsed}
-          onToggleSidebar={() => {
-            const next = !sidebarCollapsed
-            setSidebarCollapsed(next)
-            localStorage.setItem('sidebarCollapsed', String(next))
-          }}
-        />
-        <main className={layoutStyles.content}>
-          <UpdateBanner />
-          <MigrationModal />
-          <Routes>
-            <Route path='/' element={<Dashboard />} />
+    <div className={layoutStyles.shell}>
+      <TopNavBar onOpenCommandPalette={() => setCommandOpen(true)} />
+      <main className={layoutStyles.content}>
+        <UpdateBanner />
+        <MigrationModal />
+        <Routes>
+          <Route path='/' element={<Dashboard />} />
+          <Route element={<ClientSubNav />}>
             <Route path='/clients/claude-code' element={<ClaudeCodePage />} />
             <Route path='/clients/codex' element={<DesktopClientPage clientKind='codex' />} />
             <Route
@@ -220,27 +216,28 @@ function AppContent() {
               element={<DesktopClientPage clientKind='claude_desktop' />}
             />
             <Route path='/clients/grok' element={<GrokPage />} />
-            {[
-              '/instances',
-              '/desktop',
-              '/claude-code',
-              '/grok-build',
-              '/codex',
-              '/claude-desktop',
-            ].map((path) => (
-              <Route key={path} path={path} element={<LegacyClientRedirect />} />
-            ))}
-            <Route path='/keys' element={<Keys />} />
             <Route path='/gateway' element={<GatewayPage />} />
-            <Route element={<ActivityPage />}>
-              <Route path='/stats' element={<Statistics embedded />} />
-              <Route path='/console' element={<Console />} />
-            </Route>
-            <Route path='/settings' element={<Settings />} />
-            <Route path='*' element={<Navigate to='/' replace />} />
-          </Routes>
-        </main>
-      </div>
+          </Route>
+          {[
+            '/instances',
+            '/desktop',
+            '/claude-code',
+            '/grok-build',
+            '/codex',
+            '/claude-desktop',
+          ].map((path) => (
+            <Route key={path} path={path} element={<LegacyClientRedirect />} />
+          ))}
+          <Route path='/keys' element={<Keys />} />
+          <Route element={<ActivityPage />}>
+            <Route path='/stats' element={<Statistics embedded />} />
+            <Route path='/console' element={<Console />} />
+          </Route>
+          <Route path='/settings' element={<Settings />} />
+          <Route path='*' element={<Navigate to='/' replace />} />
+        </Routes>
+      </main>
+      <CommandPalette open={commandOpen} onClose={() => setCommandOpen(false)} />
       {import.meta.env.DEV && (
         <div
           style={{
@@ -251,7 +248,7 @@ function AppContent() {
             fontSize: 11,
             fontWeight: 600,
             fontFamily: 'JetBrains Mono, monospace',
-            color: '#fff',
+            color: token.colorTextLightSolid,
             background: token.colorPrimary,
             borderRadius: 4,
             opacity: 0.75,

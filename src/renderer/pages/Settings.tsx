@@ -6,7 +6,6 @@ import { getApi } from '../api'
 import { useCallback, useEffect, useState } from 'react'
 import {
   Typography,
-  Card,
   Select,
   Space,
   theme,
@@ -48,7 +47,7 @@ import {
 } from '@ant-design/icons'
 import styles from './Settings.module.css'
 
-const { Title, Text } = Typography
+const { Text } = Typography
 
 export default function Settings() {
   const { t } = useTranslation()
@@ -451,353 +450,309 @@ export default function Settings() {
   return (
     <div className={styles.container}>
       {/* Header - Fixed */}
-      <div className={styles.header}>
-        <Title level={3} className='m-0! mb-1!'>
-          {t('settings.title')}
-        </Title>
-        <Text type='secondary'>{t('settings.subtitle')}</Text>
-      </div>
+      <header className={styles.header}>
+        <h2>{t('settings.title')}</h2>
+        <p>{t('settings.subtitle')}</p>
+      </header>
 
       {/* Content - Scrollable */}
       <div className={styles.content}>
         <SimpleBar className={styles.scrollContent} style={{ maxHeight: '100%' }}>
           <div className={styles.settingsSpace}>
-            {/* Language */}
-            <Card className={styles.settingCard} variant='outlined'>
-              <div className={styles.settingRow}>
-                <Space>
-                  <div className={styles.iconBox} style={{ background: token.colorFillTertiary }}>
-                    <GlobalOutlined
-                      className={styles.settingIcon}
-                      style={{ color: token.colorText }}
+            {/* Appearance & Language */}
+            <section className={styles.section}>
+              <div className={styles.settingGroup}>
+                <div className={styles.settingItem}>
+                  <div className={styles.settingRow}>
+                    <div className={styles.settingMeta}>
+                      <div className={styles.iconBox}>
+                        <GlobalOutlined className={styles.settingIcon} />
+                      </div>
+                      <div className={styles.settingTexts}>
+                        <span className={styles.settingTitle}>{t('settings.language')}</span>
+                        <span className={styles.settingDesc}>{t('settings.languageDesc')}</span>
+                      </div>
+                    </div>
+                    <Select
+                      value={language}
+                      onChange={setLanguage}
+                      options={languageOptions}
+                      style={{ width: 148 }}
                     />
                   </div>
-                  <div>
-                    <Text strong>{t('settings.language')}</Text>
-                    <br />
-                    <Text type='secondary' className={styles.settingDesc}>
-                      {t('settings.languageDesc')}
-                    </Text>
-                  </div>
-                </Space>
-                <Select
-                  value={language}
-                  onChange={setLanguage}
-                  options={languageOptions}
-                  style={{ width: 160 }}
-                />
-              </div>
-            </Card>
-
-            {/* Theme */}
-            <Card className={styles.settingCard} variant='outlined'>
-              <div className={styles.settingRow}>
-                <Space>
-                  <div className={styles.iconBox} style={{ background: token.colorFillTertiary }}>
-                    <BgColorsOutlined
-                      className={styles.settingIcon}
-                      style={{ color: token.colorText }}
-                    />
-                  </div>
-                  <div>
-                    <Text strong>{t('settings.theme')}</Text>
-                    <br />
-                    <Text type='secondary' className={styles.settingDesc}>
-                      {t('settings.themeDesc')}
-                    </Text>
-                  </div>
-                </Space>
-                <Select
-                  value={themeMode}
-                  onChange={(value) => setThemeMode(value as ThemeMode)}
-                  options={themeOptions}
-                  style={{ width: 160 }}
-                />
-              </div>
-            </Card>
-
-            <Divider className={styles.divider} />
-
-            <Title level={4} className={styles.sectionTitle}>
-              {t('settings.globalConfig')}
-            </Title>
-
-            {/* Local Proxy Service — merged status + port + restart in one row */}
-            <Card className={styles.settingCard} variant='outlined'>
-              <div className={styles.settingRow}>
-                <Space>
-                  <div className={styles.iconBox} style={{ background: token.colorFillTertiary }}>
-                    <CloudServerOutlined
-                      className={styles.settingIcon}
-                      style={{ color: token.colorText }}
-                    />
-                  </div>
-                  <div>
-                    <Text strong>{t('settings.proxyStatus')}</Text>
-                    <br />
-                    <Text type='secondary' className={styles.settingDesc}>
-                      {t('settings.proxyStatusDesc')}
-                    </Text>
-                  </div>
-                </Space>
-                <Space>
-                  <Space size={6}>
-                    <Text strong>{t('settings.daemonEnabled')}</Text>
-                    <Tooltip title={t('settings.daemonEnabledDesc')}>
-                      <InfoCircleOutlined style={{ color: token.colorTextTertiary }} />
-                    </Tooltip>
-                  </Space>
-                  <Switch
-                    checked={globalSettings.daemonEnabled}
-                    onChange={(checked) => updateGlobalSettings({ daemonEnabled: checked })}
-                    size='small'
-                  />
-                </Space>
-                <Space>
-                  <Tag color={proxyStatus.isRunning ? 'success' : 'default'}>
-                    {proxyStatus.isRunning
-                      ? t('dashboard.proxyRunning') || '运行中'
-                      : t('dashboard.proxyStopped') || '已停止'}
-                  </Tag>
-                  <InputNumber
-                    value={globalSettings.proxyPort}
-                    onChange={(value) => value && updateGlobalSettings({ proxyPort: value })}
-                    min={1024}
-                    max={65535}
-                    prefix=':'
-                    style={{ width: 110 }}
-                  />
-                  <Button
-                    size='small'
-                    icon={<SyncOutlined />}
-                    onClick={restartService}
-                    loading={proxyLoading}
-                  >
-                    {t('settings.proxyRestart')}
-                  </Button>
-                </Space>
-              </div>
-            </Card>
-
-            {/* Close to Tray */}
-            <Card className={styles.settingCard} variant='outlined'>
-              <div className={styles.settingRow}>
-                <Space>
-                  <div className={styles.iconBox} style={{ background: token.colorFillTertiary }}>
-                    <MinusCircleOutlined
-                      className={styles.settingIcon}
-                      style={{ color: token.colorText }}
-                    />
-                  </div>
-                  <div>
-                    <Text strong>{t('settings.closeToTray')}</Text>
-                    <br />
-                    <Text type='secondary' className={styles.settingDesc}>
-                      {t('settings.closeToTrayDesc')}
-                    </Text>
-                  </div>
-                </Space>
-                <Switch checked disabled />
-              </div>
-            </Card>
-
-            {/* Launch at login */}
-            <Card className={styles.settingCard} variant='outlined'>
-              <div className={styles.settingRow}>
-                <Space>
-                  <div className={styles.iconBox} style={{ background: token.colorFillTertiary }}>
-                    <PoweroffOutlined
-                      className={styles.settingIcon}
-                      style={{ color: token.colorText }}
-                    />
-                  </div>
-                  <div>
-                    <Text strong>{t('settings.launchAtLogin')}</Text>
-                    <br />
-                    <Text type='secondary' className={styles.settingDesc}>
-                      {t('settings.launchAtLoginDesc')}
-                    </Text>
-                  </div>
-                </Space>
-                <Switch
-                  checked={launchAtLogin}
-                  loading={launchAtLoginLoading}
-                  onChange={handleToggleLaunchAtLogin}
-                />
-              </div>
-            </Card>
-
-            {/* Show-window global shortcut */}
-            <Card className={styles.settingCard} variant='outlined'>
-              <div className={styles.settingRow}>
-                <Space>
-                  <div className={styles.iconBox} style={{ background: token.colorFillTertiary }}>
-                    <ThunderboltOutlined
-                      className={styles.settingIcon}
-                      style={{ color: token.colorText }}
-                    />
-                  </div>
-                  <div>
-                    <Text strong>{t('settings.showWindowShortcut')}</Text>
-                    <br />
-                    <Text type='secondary' className={styles.settingDesc}>
-                      {t('settings.showWindowShortcutDesc')}
-                    </Text>
-                  </div>
-                </Space>
-                <Space>
-                  <Input
-                    readOnly
-                    value={recording ? t('settings.recording') : shortcutCombo}
-                    placeholder={t('settings.showWindowShortcutPlaceholder')}
-                    style={{ width: 180 }}
-                  />
-                  {shortcutCombo && !recording && (
-                    <Button size='small' onClick={() => void commitCombo('')}>
-                      {t('settings.shortcutClear')}
-                    </Button>
-                  )}
-                  <Button
-                    size='small'
-                    type={recording ? 'default' : 'primary'}
-                    danger={recording}
-                    onClick={() => (recording ? setRecording(false) : startRecording())}
-                  >
-                    {recording ? t('settings.recordCancel') : t('settings.recordShortcut')}
-                  </Button>
-                </Space>
-              </div>
-              {recording && (
-                <div style={{ marginTop: 8 }}>
-                  <Text type='secondary' style={{ fontSize: 12 }}>
-                    {t('settings.recordHint')}
-                  </Text>
                 </div>
-              )}
-            </Card>
 
-            {/* Default Terminal */}
-            <Card className={styles.settingCard} variant='outlined'>
-              <div className={styles.settingRow}>
-                <Space>
-                  <div className={styles.iconBox} style={{ background: token.colorFillTertiary }}>
-                    <CodeOutlined
-                      className={styles.settingIcon}
-                      style={{ color: token.colorText }}
+                <div className={styles.settingItem}>
+                  <div className={styles.settingRow}>
+                    <div className={styles.settingMeta}>
+                      <div className={styles.iconBox}>
+                        <BgColorsOutlined className={styles.settingIcon} />
+                      </div>
+                      <div className={styles.settingTexts}>
+                        <span className={styles.settingTitle}>{t('settings.theme')}</span>
+                        <span className={styles.settingDesc}>{t('settings.themeDesc')}</span>
+                      </div>
+                    </div>
+                    <Select
+                      value={themeMode}
+                      onChange={(value) => setThemeMode(value as ThemeMode)}
+                      options={themeOptions}
+                      style={{ width: 148 }}
                     />
                   </div>
-                  <div>
-                    <Text strong>{t('settings.defaultTerminal')}</Text>
-                    <br />
-                    <Text type='secondary' className={styles.settingDesc}>
-                      {t('settings.defaultTerminalDesc')}
-                    </Text>
-                  </div>
-                </Space>
-                <Select
-                  value={globalSettings.defaultTerminalType}
-                  onChange={(value) => updateGlobalSettings({ defaultTerminalType: value })}
-                  options={terminalOptions}
-                  style={{ width: 160 }}
-                />
+                </div>
               </div>
-            </Card>
+            </section>
 
-            {/* CLI tool install (v3.7.0) */}
-            <Card className={styles.settingCard} variant='outlined'>
-              <div className={styles.settingRow}>
-                <Space>
-                  <div className={styles.iconBox} style={{ background: token.colorFillTertiary }}>
-                    <CodeOutlined
-                      className={styles.settingIcon}
-                      style={{ color: token.colorText }}
+            {/* Global Config */}
+            <section className={styles.section}>
+              <span className={styles.sectionLabel}>{t('settings.globalConfig')}</span>
+              <div className={styles.settingGroup}>
+                {/* Local Proxy Service — merged status + port + restart in one row */}
+                <div className={styles.settingItem}>
+                  <div className={styles.settingRow}>
+                    <div className={styles.settingMeta}>
+                      <div className={styles.iconBox}>
+                        <CloudServerOutlined className={styles.settingIcon} />
+                      </div>
+                      <div className={styles.settingTexts}>
+                        <span className={styles.settingTitle}>{t('settings.proxyStatus')}</span>
+                        <span className={styles.settingDesc}>{t('settings.proxyStatusDesc')}</span>
+                      </div>
+                    </div>
+                    <Space size={10} wrap>
+                      <Space size={6}>
+                        <Text style={{ fontSize: 12 }}>{t('settings.daemonEnabled')}</Text>
+                        <Tooltip title={t('settings.daemonEnabledDesc')}>
+                          <InfoCircleOutlined style={{ color: token.colorTextTertiary }} />
+                        </Tooltip>
+                        <Switch
+                          checked={globalSettings.daemonEnabled}
+                          onChange={(checked) => updateGlobalSettings({ daemonEnabled: checked })}
+                          size='small'
+                        />
+                      </Space>
+                      <Tag color={proxyStatus.isRunning ? 'success' : 'default'}>
+                        {proxyStatus.isRunning
+                          ? t('dashboard.proxyRunning') || '运行中'
+                          : t('dashboard.proxyStopped') || '已停止'}
+                      </Tag>
+                      <InputNumber
+                        value={globalSettings.proxyPort}
+                        onChange={(value) => value && updateGlobalSettings({ proxyPort: value })}
+                        min={1024}
+                        max={65535}
+                        prefix=':'
+                        style={{ width: 104 }}
+                      />
+                      <Button
+                        size='small'
+                        icon={<SyncOutlined />}
+                        onClick={restartService}
+                        loading={proxyLoading}
+                      >
+                        {t('settings.proxyRestart')}
+                      </Button>
+                    </Space>
+                  </div>
+                </div>
+
+                {/* Close to Tray */}
+                <div className={styles.settingItem}>
+                  <div className={styles.settingRow}>
+                    <div className={styles.settingMeta}>
+                      <div className={styles.iconBox}>
+                        <MinusCircleOutlined className={styles.settingIcon} />
+                      </div>
+                      <div className={styles.settingTexts}>
+                        <span className={styles.settingTitle}>{t('settings.closeToTray')}</span>
+                        <span className={styles.settingDesc}>{t('settings.closeToTrayDesc')}</span>
+                      </div>
+                    </div>
+                    <Switch size='small' checked disabled />
+                  </div>
+                </div>
+
+                {/* Launch at login */}
+                <div className={styles.settingItem}>
+                  <div className={styles.settingRow}>
+                    <div className={styles.settingMeta}>
+                      <div className={styles.iconBox}>
+                        <PoweroffOutlined className={styles.settingIcon} />
+                      </div>
+                      <div className={styles.settingTexts}>
+                        <span className={styles.settingTitle}>{t('settings.launchAtLogin')}</span>
+                        <span className={styles.settingDesc}>{t('settings.launchAtLoginDesc')}</span>
+                      </div>
+                    </div>
+                    <Switch
+                      size='small'
+                      checked={launchAtLogin}
+                      loading={launchAtLoginLoading}
+                      onChange={handleToggleLaunchAtLogin}
                     />
                   </div>
-                  <div>
-                    <Text strong>{t('settings.cliTool')}</Text>
-                    <br />
-                    <Text type='secondary' className={styles.settingDesc}>
-                      {t('settings.cliToolDesc')}
-                    </Text>
+                </div>
+
+                {/* Show-window global shortcut */}
+                <div className={styles.settingItem}>
+                  <div className={styles.settingRow}>
+                    <div className={styles.settingMeta}>
+                      <div className={styles.iconBox}>
+                        <ThunderboltOutlined className={styles.settingIcon} />
+                      </div>
+                      <div className={styles.settingTexts}>
+                        <span className={styles.settingTitle}>
+                          {t('settings.showWindowShortcut')}
+                        </span>
+                        <span className={styles.settingDesc}>
+                          {t('settings.showWindowShortcutDesc')}
+                        </span>
+                      </div>
+                    </div>
+                    <Space size={6}>
+                      <Input
+                        readOnly
+                        value={recording ? t('settings.recording') : shortcutCombo}
+                        placeholder={t('settings.showWindowShortcutPlaceholder')}
+                        style={{ width: 168 }}
+                      />
+                      {shortcutCombo && !recording && (
+                        <Button size='small' onClick={() => void commitCombo('')}>
+                          {t('settings.shortcutClear')}
+                        </Button>
+                      )}
+                      <Button
+                        size='small'
+                        type={recording ? 'default' : 'primary'}
+                        danger={recording}
+                        onClick={() => (recording ? setRecording(false) : startRecording())}
+                      >
+                        {recording ? t('settings.recordCancel') : t('settings.recordShortcut')}
+                      </Button>
+                    </Space>
                   </div>
-                </Space>
-                <Space>
+                  {recording && (
+                    <div className={styles.settingSubNote}>
+                      <Text type='secondary' style={{ fontSize: 12 }}>
+                        {t('settings.recordHint')}
+                      </Text>
+                    </div>
+                  )}
+                </div>
+
+                {/* Default Terminal */}
+                <div className={styles.settingItem}>
+                  <div className={styles.settingRow}>
+                    <div className={styles.settingMeta}>
+                      <div className={styles.iconBox}>
+                        <CodeOutlined className={styles.settingIcon} />
+                      </div>
+                      <div className={styles.settingTexts}>
+                        <span className={styles.settingTitle}>{t('settings.defaultTerminal')}</span>
+                        <span className={styles.settingDesc}>
+                          {t('settings.defaultTerminalDesc')}
+                        </span>
+                      </div>
+                    </div>
+                    <Select
+                      value={globalSettings.defaultTerminalType}
+                      onChange={(value) => updateGlobalSettings({ defaultTerminalType: value })}
+                      options={terminalOptions}
+                      style={{ width: 148 }}
+                    />
+                  </div>
+                </div>
+
+                {/* CLI tool install (v3.7.0) */}
+                <div className={styles.settingItem}>
+                  <div className={styles.settingRow}>
+                    <div className={styles.settingMeta}>
+                      <div className={styles.iconBox}>
+                        <CodeOutlined className={styles.settingIcon} />
+                      </div>
+                      <div className={styles.settingTexts}>
+                        <span className={styles.settingTitle}>{t('settings.cliTool')}</span>
+                        <span className={styles.settingDesc}>{t('settings.cliToolDesc')}</span>
+                      </div>
+                    </div>
+                    <Space size={6}>
+                      {cliToolStatus?.installed && cliToolStatus.current && (
+                        <Tag color='success'>{t('settings.cliToolInstalled')}</Tag>
+                      )}
+                      {cliToolStatus?.installed && !cliToolStatus.current && (
+                        <Tag color='warning'>{t('settings.cliToolOutdated')}</Tag>
+                      )}
+                      {(!cliToolStatus?.installed || !cliToolStatus.current) && (
+                        <Button
+                          size='small'
+                          type='primary'
+                          loading={cliToolInstalling}
+                          disabled={!cliToolStatus?.available}
+                          onClick={() => void handleCliToolInstall()}
+                        >
+                          {cliToolStatus?.installed
+                            ? t('settings.cliToolUpdate')
+                            : t('settings.cliToolInstall')}
+                        </Button>
+                      )}
+                      {cliToolStatus?.installed && cliToolStatus.managed && (
+                        <Button
+                          size='small'
+                          danger
+                          disabled={cliToolInstalling}
+                          onClick={handleCliToolUninstall}
+                        >
+                          {t('settings.cliToolUninstall')}
+                        </Button>
+                      )}
+                    </Space>
+                  </div>
                   {cliToolStatus?.installed && cliToolStatus.current && (
-                    <Tag color='success'>{t('settings.cliToolInstalled')}</Tag>
+                    <div className={styles.settingSubNote}>
+                      <Text type='secondary' style={{ fontSize: 12 }}>
+                        {t('settings.cliToolHint')}
+                      </Text>
+                    </div>
                   )}
-                  {cliToolStatus?.installed && !cliToolStatus.current && (
-                    <Tag color='warning'>{t('settings.cliToolOutdated')}</Tag>
-                  )}
-                  {(!cliToolStatus?.installed || !cliToolStatus.current) && (
-                    <Button
-                      size='small'
-                      type='primary'
-                      loading={cliToolInstalling}
-                      disabled={!cliToolStatus?.available}
-                      onClick={() => void handleCliToolInstall()}
-                    >
-                      {cliToolStatus?.installed
-                        ? t('settings.cliToolUpdate')
-                        : t('settings.cliToolInstall')}
-                    </Button>
-                  )}
-                  {cliToolStatus?.installed && cliToolStatus.managed && (
-                    <Button
-                      size='small'
-                      danger
-                      disabled={cliToolInstalling}
-                      onClick={handleCliToolUninstall}
-                    >
-                      {t('settings.cliToolUninstall')}
-                    </Button>
-                  )}
-                </Space>
-              </div>
-              {cliToolStatus?.installed && cliToolStatus.current && (
-                <div style={{ marginTop: 8 }}>
-                  <Text type='secondary' style={{ fontSize: 12 }}>
-                    {t('settings.cliToolHint')}
-                  </Text>
                 </div>
-              )}
-            </Card>
-
-            <Divider className={styles.divider} />
-
-            <Title level={4} className={styles.sectionTitle}>
-              {t('settings.dataBackup') || '数据导入/导出'}
-            </Title>
-
-            <Card className={styles.settingCard} variant='outlined'>
-              <div className={styles.settingRow}>
-                <Space>
-                  <div className={styles.iconBox} style={{ background: token.colorFillTertiary }}>
-                    <DownloadOutlined
-                      className={styles.settingIcon}
-                      style={{ color: token.colorText }}
-                    />
-                  </div>
-                  <div>
-                    <Text strong>{t('settings.dataBackup') || '数据导入/导出'}</Text>
-                    <br />
-                    <Text type='secondary' className={styles.settingDesc}>
-                      {t('settings.dataBackupDesc') ||
-                        '导出/导入供应商与使用记录；API Key 默认不导出'}
-                    </Text>
-                  </div>
-                </Space>
-
-                <Space>
-                  <Button
-                    icon={<DownloadOutlined />}
-                    loading={exportingData}
-                    onClick={openBackupModal}
-                  >
-                    {t('settings.dataBackup') || '数据导入/导出'}
-                  </Button>
-                </Space>
               </div>
-            </Card>
+            </section>
+
+            {/* Data Backup */}
+            <section className={styles.section}>
+              <span className={styles.sectionLabel}>
+                {t('settings.dataBackup') || '数据导入/导出'}
+              </span>
+              <div className={styles.settingGroup}>
+                <div className={styles.settingItem}>
+                  <div className={styles.settingRow}>
+                    <div className={styles.settingMeta}>
+                      <div className={styles.iconBox}>
+                        <DownloadOutlined className={styles.settingIcon} />
+                      </div>
+                      <div className={styles.settingTexts}>
+                        <span className={styles.settingTitle}>
+                          {t('settings.dataBackup') || '数据导入/导出'}
+                        </span>
+                        <span className={styles.settingDesc}>
+                          {t('settings.dataBackupDesc') ||
+                            '导出/导入供应商与使用记录；API Key 默认不导出'}
+                        </span>
+                      </div>
+                    </div>
+                    <Button
+                      size='small'
+                      icon={<DownloadOutlined />}
+                      loading={exportingData}
+                      onClick={openBackupModal}
+                    >
+                      {t('settings.dataBackup') || '数据导入/导出'}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </section>
 
             <Modal
               title={t('settings.dataBackup') || '数据导入/导出'}
@@ -902,99 +857,102 @@ export default function Settings() {
               </div>
             </Modal>
 
-            <Divider className={styles.divider} />
-
-            <Title level={4} className={styles.sectionTitle}>
-              {t('settings.about')}
-            </Title>
-
             {/* About / Version */}
-            <Card className={styles.settingCard} variant='outlined'>
-              <div className={styles.settingRow}>
-                <Space>
-                  <div className={styles.iconBox} style={{ background: token.colorFillTertiary }}>
-                    <InfoCircleOutlined
-                      className={styles.settingIcon}
-                      style={{ color: token.colorText }}
-                    />
+            <section className={styles.section}>
+              <span className={styles.sectionLabel}>{t('settings.about')}</span>
+              <div className={styles.settingGroup}>
+                <div className={styles.settingItem}>
+                  <div className={styles.settingRow}>
+                    <div className={styles.settingMeta}>
+                      <div className={styles.iconBox}>
+                        <InfoCircleOutlined className={styles.settingIcon} />
+                      </div>
+                      <div className={styles.settingTexts}>
+                        <span className={styles.settingTitle}>
+                          CC Use {appVersion ? `v${appVersion}` : ''}
+                        </span>
+                        <span className={styles.settingDesc}>
+                          {t('settings.version')}: {appVersion || '-'}
+                        </span>
+                      </div>
+                    </div>
+                    <Button
+                      size='small'
+                      icon={<SyncOutlined spin={checkingUpdate} />}
+                      loading={checkingUpdate}
+                      onClick={handleCheckUpdate}
+                    >
+                      {checkingUpdate ? t('settings.checking') : t('settings.checkUpdate')}
+                    </Button>
                   </div>
-                  <div>
-                    <Text strong>CC Use {appVersion ? `v${appVersion}` : ''}</Text>
-                    <br />
-                    <Text type='secondary' className={styles.settingDesc}>
-                      {t('settings.version')}: {appVersion || '-'}
-                    </Text>
-                  </div>
-                </Space>
-                <Button
-                  icon={<SyncOutlined spin={checkingUpdate} />}
-                  loading={checkingUpdate}
-                  onClick={handleCheckUpdate}
-                >
-                  {checkingUpdate ? t('settings.checking') : t('settings.checkUpdate')}
-                </Button>
-              </div>
 
-              {/* Update available */}
-              {updateResult && (
-                <div
-                  style={{
-                    marginTop: 16,
-                    padding: '12px 16px',
-                    background: token.colorFillTertiary,
-                    borderRadius: 8,
-                  }}
-                >
-                  <Text strong style={{ fontSize: 14 }}>
-                    {t('settings.newVersionDesc', { version: updateResult.version })}
-                  </Text>
-
-                  {updateResult.body && (
+                  {/* Update available */}
+                  {updateResult && (
                     <div
                       style={{
-                        maxHeight: 150,
-                        overflow: 'auto',
-                        padding: '8px 12px',
-                        marginTop: 8,
-                        background: token.colorBgContainer,
-                        borderRadius: 6,
-                        fontSize: 13,
+                        marginTop: 12,
+                        padding: '12px 14px',
+                        background: 'var(--surface-sunken)',
+                        border: '1px solid var(--border-subtle)',
+                        borderRadius: 8,
                       }}
                     >
-                      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
-                        {updateResult.body}
-                      </ReactMarkdown>
+                      <Text strong style={{ fontSize: 13 }}>
+                        {t('settings.newVersionDesc', { version: updateResult.version })}
+                      </Text>
+
+                      {updateResult.body && (
+                        <div
+                          style={{
+                            maxHeight: 150,
+                            overflow: 'auto',
+                            padding: '8px 12px',
+                            marginTop: 8,
+                            background: token.colorBgContainer,
+                            borderRadius: 6,
+                            fontSize: 12.5,
+                          }}
+                        >
+                          <ReactMarkdown
+                            remarkPlugins={[remarkGfm]}
+                            components={markdownComponents}
+                          >
+                            {updateResult.body}
+                          </ReactMarkdown>
+                        </div>
+                      )}
+
+                      {/* Download progress */}
+                      {updateDownloading && (
+                        <div style={{ marginTop: 12 }}>
+                          <Progress percent={downloadProgress} size='small' status='active' />
+                        </div>
+                      )}
+
+                      {/* Action buttons */}
+                      <div style={{ marginTop: 12, display: 'flex', gap: 8 }}>
+                        {!updateDownloading && !updateInstalled && (
+                          <Button
+                            size='small'
+                            type='primary'
+                            icon={<DownloadOutlined />}
+                            onClick={handleDownloadAndInstall}
+                          >
+                            {t('settings.installAndRestart')}
+                          </Button>
+                        )}
+
+                        {updateInstalled && (
+                          <Button size='small' type='primary' onClick={handleRelaunch}>
+                            {t('settings.restartToUpdate')}
+                          </Button>
+                        )}
+                      </div>
                     </div>
                   )}
-
-                  {/* Download progress */}
-                  {updateDownloading && (
-                    <div style={{ marginTop: 12 }}>
-                      <Progress percent={downloadProgress} size='small' status='active' />
-                    </div>
-                  )}
-
-                  {/* Action buttons */}
-                  <div style={{ marginTop: 12, display: 'flex', gap: 8 }}>
-                    {!updateDownloading && !updateInstalled && (
-                      <Button
-                        type='primary'
-                        icon={<DownloadOutlined />}
-                        onClick={handleDownloadAndInstall}
-                      >
-                        {t('settings.installAndRestart')}
-                      </Button>
-                    )}
-
-                    {updateInstalled && (
-                      <Button type='primary' onClick={handleRelaunch}>
-                        {t('settings.restartToUpdate')}
-                      </Button>
-                    )}
-                  </div>
                 </div>
-              )}
-            </Card>
+              </div>
+            </section>
           </div>
         </SimpleBar>
       </div>
