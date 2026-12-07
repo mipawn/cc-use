@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Button, Input, Modal, Select, Spin, Typography } from 'antd'
-import { ReloadOutlined, UndoOutlined } from '@ant-design/icons'
+import { Alert, Button, Modal, Spin, Tag, Typography } from 'antd'
+import { CloudDownloadOutlined } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
 import SimpleBar from 'simplebar-react'
 import type {
@@ -18,7 +18,7 @@ import { useAppMessage } from '../../hooks/useAppMessage'
 import { EMPTY_MODEL_MAPPING } from '../../utils/modelMapping'
 import ModelCatalogManager from '../keys/ModelCatalogManager'
 import type { ModelEditorActions } from '../keys/ModelEditorView'
-import UserAgentField from '../UserAgentField'
+import ProviderModelImportModal from './ProviderModelImportModal'
 import styles from './ProviderModelModal.module.css'
 
 interface Props {
@@ -27,6 +27,7 @@ interface Props {
   onClose?: () => void
   embedded?: boolean
 }
+
 export default function ProviderModelModal({
   provider,
   apiKeys,
@@ -38,6 +39,8 @@ export default function ProviderModelModal({
   const { fetchCatalog, saveCatalog, setQueryConfig: syncStoreQueryConfig } =
     useProviderModelCatalogStore()
   const [snapshot, setSnapshot] = useState<ProviderModelCatalog | null>(null)
+  const [draftModels, setDraftModels] = useState<ClientModel[]>([])
+  const [importOpen, setImportOpen] = useState(false)
   const [readError, setReadError] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [reading, setReading] = useState(true)
@@ -54,6 +57,7 @@ export default function ProviderModelModal({
   const pendingConfigApiKeyIdRef = useRef<string | null>(null)
   const apiKeysRef = useRef(apiKeys)
   apiKeysRef.current = apiKeys
+
   const selectedKey = apiKeys.find((key) => key.id === apiKeyId)
   const validUrl =
     !baseUrl.trim() ||
@@ -72,6 +76,7 @@ export default function ProviderModelModal({
         return false
       }
     })()
+
   const queryConnectionConfig = useMemo<GatewayConnectionConfig>(
     () => ({ baseUrl: baseUrl.trim() || null, authScheme }),
     [baseUrl, authScheme],
@@ -87,15 +92,18 @@ export default function ProviderModelModal({
   const validUa = !/[\r\n]/u.test(query.userAgent)
   const setQueryUserAgentRef = useRef(query.setUserAgent)
   setQueryUserAgentRef.current = query.setUserAgent
+
   useEffect(() => {
     hydratedProviderRef.current = null
     connectionTouchedRef.current = false
     pendingConfigApiKeyIdRef.current = null
+    setImportOpen(false)
     setBaseUrl('')
     setAuthScheme('bearer')
     setQueryUserAgentRef.current('')
     setApiKeyId(apiKeysRef.current.length === 1 ? apiKeysRef.current[0].id : undefined)
   }, [provider.id])
+
   useEffect(() => {
     if (connectionTouchedRef.current) return
     const pendingKeyId = pendingConfigApiKeyIdRef.current
@@ -110,6 +118,7 @@ export default function ProviderModelModal({
       setApiKeyId(apiKeys[0].id)
     }
   }, [apiKeys, apiKeyId, provider.id])
+
   useEffect(() => {
     let alive = true
     setReading(true)
@@ -121,6 +130,7 @@ export default function ProviderModelModal({
             const latest = useProviderModelCatalogStore.getState().catalogs[provider.id]
             const resolved = latest && latest.revision > catalog.revision ? latest : catalog
             setSnapshot(resolved)
+            setDraftModels(resolved.models)
             if (!connectionTouchedRef.current && hydratedProviderRef.current !== provider.id) {
               hydratedProviderRef.current = provider.id
               const cfg = resolved.queryConfig
@@ -153,6 +163,7 @@ export default function ProviderModelModal({
       alive = false
     }
   }, [fetchCatalog, provider.id, loadVersion])
+
   const enrichManualModel = useCallback(
     async (model: ClientModel): Promise<ClientModel> => {
       const enrichFn = getApi().provider.enrichModels
@@ -162,6 +173,7 @@ export default function ProviderModelModal({
     },
     [provider.id],
   )
+
   const save = async (models: ProviderModelCatalog['models']) => {
     if (!snapshot || reading || saving) return
     setSaving(true)
@@ -178,9 +190,11 @@ export default function ProviderModelModal({
         }
         const savedConfig = await saveQueryConfig(provider.id, nextConfig)
         setSnapshot({ ...saved, queryConfig: savedConfig })
+        setDraftModels(saved.models)
         syncStoreQueryConfig(provider.id, savedConfig)
       } else {
         setSnapshot(saved)
+        setDraftModels(saved.models)
       }
       message.success(t('keys.catalogSaved'))
       if (!embedded) onClose?.()
@@ -190,177 +204,36 @@ export default function ProviderModelModal({
       setSaving(false)
     }
   }
-  const queryStatusKey =
-    query.status === 'missingCredential'
-      ? 'keys.catalogKeyRequired'
-      : query.status === 'loading'
-        ? 'keys.catalogLoading'
-        : query.status === 'empty'
-          ? 'keys.catalogEmpty'
-          : query.status === 'idle'
-            ? 'keys.catalogIdle'
-            : query.stale
-              ? 'keys.catalogStaleShort'
-              : query.status === 'ready'
-                ? 'keys.catalogFreshShort'
-                : undefined
+
+  const handleFetchFromProvider = () => {
+    const nextConfig: ProviderModelQueryConfig = {
+      apiKeyId: apiKeyId ?? null,
+      baseUrl: baseUrl.trim() || null,
+      authScheme,
+      userAgent: query.userAgent.trim() || null,
+    }
+    syncStoreQueryConfig(provider.id, nextConfig)
+    void getApi().provider.saveModelCatalogQueryConfig?.(provider.id, nextConfig)
+    void query.query({ force: true })
+  }
+
+  const savedModelIds = useMemo(() => new Set(draftModels.map((model) => model.id)), [draftModels])
+  const isDirty = Boolean(
+    snapshot && JSON.stringify(draftModels) !== JSON.stringify(snapshot.models),
+  )
+
+  const importTrigger = (
+    <Button
+      icon={<CloudDownloadOutlined />}
+      disabled={saving || reading}
+      onClick={() => setImportOpen(true)}
+    >
+      {t('keys.importFromProvider')}
+    </Button>
+  )
 
   const innerContent = (
     <div className={styles.content}>
-      <section className={styles.querySection} aria-label={t('keys.queryConnection')}>
-        <div className={styles.queryHeader}>
-          <Typography.Text strong>{t('keys.queryConnection')}</Typography.Text>
-          {queryStatusKey && (
-            <Typography.Text type='secondary' className={styles.queryStatus}>
-              {t(queryStatusKey)}
-            </Typography.Text>
-          )}
-        </div>
-        <div className={styles.queryRow}>
-          <label htmlFor='provider-model-query-key'>{t('keys.queryKey')}</label>
-          <Select
-            id='provider-model-query-key'
-            aria-label={t('keys.queryKey')}
-            className={styles.keySelect}
-            value={apiKeyId}
-            placeholder={t('gateway.keyPlaceholder')}
-            disabled={saving}
-            options={apiKeys.map((key) => ({ value: key.id, label: key.alias || key.id }))}
-            onChange={(value) => {
-              connectionTouchedRef.current = true
-              pendingConfigApiKeyIdRef.current = null
-              setApiKeyId(value)
-            }}
-          />
-          <Button
-            icon={<ReloadOutlined />}
-            loading={query.status === 'loading'}
-            disabled={saving || !query.canQuery || !validUa}
-            onClick={() => {
-              syncStoreQueryConfig(provider.id, {
-                apiKeyId: apiKeyId ?? null,
-                baseUrl: baseUrl.trim() || null,
-                authScheme,
-                userAgent: query.userAgent.trim() || null,
-              })
-              void query.query({ force: true })
-            }}
-          >
-            {t(query.catalog ? 'keys.catalogRefresh' : 'keys.catalogLoad')}
-          </Button>
-        </div>
-        <details className={styles.connectionDetails}>
-          <summary>
-            <span>{t('gateway.connection')}</span>
-            <code title={query.route.baseUrl}>
-              {query.route.baseUrl || t('keys.connectionUnset')}
-            </code>
-          </summary>
-          <div className={styles.connectionFields}>
-            <Typography.Text type='secondary' className={styles.connectionHint}>
-              {t('keys.queryConnectionHint')}
-            </Typography.Text>
-            <div className={styles.field}>
-              <label htmlFor='provider-model-query-url'>{t('gateway.baseUrl')}</label>
-              <div className={styles.urlField}>
-                <Input
-                  id='provider-model-query-url'
-                  aria-label={t('gateway.baseUrl')}
-                  value={baseUrl}
-                  placeholder={provider.baseUrl || t('keys.connectionUnset')}
-                  status={validUrl ? undefined : 'error'}
-                  disabled={saving}
-                  onChange={(event) => {
-                    connectionTouchedRef.current = true
-                    setBaseUrl(event.target.value)
-                  }}
-                />
-                <Button
-                  type='text'
-                  icon={<UndoOutlined />}
-                  aria-label={t('gateway.restoreDefault')}
-                  disabled={saving || !baseUrl.trim()}
-                  onClick={() => {
-                    connectionTouchedRef.current = true
-                    setBaseUrl('')
-                  }}
-                >
-                  {t('gateway.restoreDefault')}
-                </Button>
-              </div>
-            </div>
-            <details className={styles.advancedDetails}>
-              <summary>{t('gateway.advanced')}</summary>
-              <div className={styles.advancedFields}>
-                <div className={styles.field}>
-                  <span>{t('gateway.authScheme')}</span>
-                  <Select
-                    aria-label={t('gateway.authScheme')}
-                    className={styles.authSelect}
-                    value={authScheme}
-                    disabled={saving}
-                    options={[
-                      { value: 'bearer', label: t('gateway.authBearer') },
-                      { value: 'x-api-key', label: t('gateway.authXApiKey') },
-                      { value: 'x-goog-api-key', label: t('gateway.authXGoogApiKey') },
-                      { value: 'none', label: t('gateway.authNone') },
-                    ]}
-                    onChange={(value) => {
-                      connectionTouchedRef.current = true
-                      setAuthScheme(value)
-                    }}
-                  />
-                </div>
-                <div className={styles.field}>
-                  <span>{t('gateway.userAgent')}</span>
-                  <UserAgentField
-                    value={query.userAgent}
-                    placeholder={t('keys.modelListUaDefault')}
-                    libraryActions={false}
-                    onChange={(value) => {
-                      connectionTouchedRef.current = true
-                      query.setUserAgent(value)
-                    }}
-                    onApply={(value) => {
-                      if (!/[\r\n]/u.test(value)) query.applyUserAgent(value)
-                    }}
-                    disabled={saving || !validUrl}
-                  />
-                </div>
-              </div>
-            </details>
-          </div>
-        </details>
-        {!validUrl && (
-          <Typography.Text type='danger' className={styles.inlineNotice}>
-            {t('gateway.invalidBaseUrl')}
-          </Typography.Text>
-        )}
-        {!validUa && (
-          <Typography.Text type='danger' className={styles.inlineNotice}>
-            {t('gateway.invalidUserAgent')}
-          </Typography.Text>
-        )}
-      </section>
-      {selectedKey && (!selectedKey.isActive || selectedKey.isExhausted) && (
-        <Alert type='warning' showIcon title={t('gateway.keyUnavailable')} />
-      )}
-      {query.error && (
-        <Alert
-          type='error'
-          showIcon
-          title={query.error}
-          action={
-            <Button
-              size='small'
-              disabled={saving || !query.canQuery || !validUa}
-              onClick={() => query.query({ force: true })}
-            >
-              {t('common.retry')}
-            </Button>
-          }
-        />
-      )}
       {(readError || saveError) && (
         <Alert
           type='error'
@@ -386,21 +259,27 @@ export default function ProviderModelModal({
         <div className={styles.catalogHeader}>
           <div className={styles.catalogHeaderRow}>
             <div>
-              <Typography.Text strong>{t('keys.providerModelList')}</Typography.Text>
-              <Typography.Text type='secondary' style={{ display: 'block', marginTop: 2 }}>
+              <div className={styles.catalogTitleRow}>
+                <Typography.Text strong>{t('keys.providerModelList')}</Typography.Text>
+                {embedded && isDirty && <Tag color='processing'>{t('keys.catalogUnsaved')}</Tag>}
+              </div>
+              <Typography.Text type='secondary' style={{ display: 'block', marginTop: 2, fontSize: 12 }}>
                 {t('keys.providerModelHint')}
               </Typography.Text>
             </div>
-            {embedded && (
-              <Button
-                type='primary'
-                loading={saving}
-                disabled={reading || !snapshot || !actions?.confirm}
-                onClick={() => actions?.confirm?.()}
-              >
-                {t('keys.catalogSave')}
-              </Button>
-            )}
+            <div className={styles.catalogHeaderActions}>
+              {importTrigger}
+              {embedded && (
+                <Button
+                  type='primary'
+                  loading={saving}
+                  disabled={reading || !snapshot || !actions?.confirm}
+                  onClick={() => actions?.confirm?.()}
+                >
+                  {t('keys.catalogSave')}
+                </Button>
+              )}
+            </div>
           </div>
         </div>
         {snapshot ? (
@@ -409,6 +288,8 @@ export default function ProviderModelModal({
             providerManagement
             disabled={saving}
             label={provider.name}
+            emptyAction={importTrigger}
+            onModelsChange={setDraftModels}
             value={{
               ...EMPTY_MODEL_MAPPING.clients.codex,
               catalogMode: 'custom',
@@ -427,6 +308,43 @@ export default function ProviderModelModal({
           </div>
         ) : null}
       </section>
+      <ProviderModelImportModal
+        open={importOpen}
+        provider={provider}
+        apiKeys={apiKeys}
+        savedModelIds={savedModelIds}
+        apiKeyId={apiKeyId}
+        onApiKeyIdChange={(value) => {
+          connectionTouchedRef.current = true
+          pendingConfigApiKeyIdRef.current = null
+          setApiKeyId(value)
+        }}
+        baseUrl={baseUrl}
+        onBaseUrlChange={(value) => {
+          connectionTouchedRef.current = true
+          setBaseUrl(value)
+        }}
+        authScheme={authScheme}
+        onAuthSchemeChange={(value) => {
+          connectionTouchedRef.current = true
+          setAuthScheme(value)
+        }}
+        validUrl={validUrl}
+        validUa={validUa}
+        query={query}
+        saving={saving}
+        onFetch={handleFetchFromProvider}
+        onImport={(incoming) => {
+          actions?.mergeModels?.(incoming)
+          setImportOpen(false)
+          message.success(
+            t(embedded ? 'keys.importedModelsEmbeddedHint' : 'keys.importedModelsHint', {
+              count: incoming.length,
+            }),
+          )
+        }}
+        onCancel={() => setImportOpen(false)}
+      />
     </div>
   )
 

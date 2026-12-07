@@ -11,7 +11,7 @@
 
 - **同一网关多协议路径路由与 Gemini 全链路透传**：按入站请求路径自动识别 OpenAI（`/v1/responses`、`/v1/chat/completions`）、Anthropic（`/v1/messages`）及 Google Gemini（`/v1beta/...`、`/v1alpha/...`）协议；新增默认 `auto`（跟随客户端）鉴权方式与 `x-goog-api-key` / `?key=` 支持，补齐 `/v1beta/models` 发现、Gemini 用量解析与模型目录策略拦截。
 - **全密钥额度查询统一**：密钥页新增「刷新全部额度」一键刷新；单密钥独立保留 `accessToken`、`accountUserId`、`customUsageScript` 等配置字段，支持启动与旧备份导入自动平滑迁移并强化脱敏导出。
-- **模型清单元数据与双区增量拉取**：模型目录新增 `api` 与 `supported_endpoint_types` 双向兼容并透传至 `/v1/models`；支持持久化模型查询配置，并将模型清单界面拆分为「已保存模型」与「从供应商拉取的模型」以支持按需增量合并。
+- **模型清单元数据与独立导入弹窗**：模型目录新增 `api` 与 `supported_endpoint_types` 双向兼容并透传至 `/v1/models`；外层收口为单一已保存模型列表，拉取连接、筛选与按需勾选合并迁移至独立「从供应商导入」弹窗并持久化查询配置。
 
 ### Changed
 

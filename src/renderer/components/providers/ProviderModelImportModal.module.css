@@ -1,0 +1,194 @@
+.title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.title > :last-child {
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 400;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 6px;
+}
+.fetchBox {
+  padding: 12px 14px 10px;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: var(--radius-ant);
+  background: var(--surface-sunken);
+}
+.fetchHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.fetchRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.fetchRow > label {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--ant-color-text-secondary);
+}
+.keySelect {
+  flex: 1;
+  min-width: 0;
+}
+.connectionDetails {
+  margin-top: 10px;
+}
+.connectionDetails > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-block: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--ant-color-text-secondary);
+}
+.connectionDetails > summary code {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.connectionFields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 10px;
+  margin-top: 6px;
+  border-top: 1px solid var(--ant-color-border-secondary);
+}
+.field {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+.field > :first-child {
+  font-size: 12px;
+  color: var(--ant-color-text-secondary);
+}
+.urlField {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+}
+.urlField > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+.authSelect {
+  width: 220px;
+}
+.advancedDetails > summary {
+  padding-block: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--ant-color-text-secondary);
+}
+.advancedFields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+.filterToolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.filterToolbar > :global(.ant-input-affix-wrapper) {
+  flex: 1;
+  min-width: 0;
+}
+.candidateList {
+  max-height: 360px;
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-ant);
+}
+.candidateRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.candidateRow:last-child {
+  border-bottom: 0;
+}
+.candidateRow:hover {
+  background: var(--ant-color-fill-quaternary);
+}
+.candidateRowAdded {
+  cursor: default;
+  opacity: 0.72;
+}
+.candidateRowAdded:hover {
+  background: transparent;
+}
+.candidateIdentity {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.candidateIdentity code {
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.candidateEmpty {
+  padding: 36px 16px;
+  text-align: center;
+  border: 1px dashed var(--border-subtle);
+  border-radius: var(--radius-ant);
+}
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.footerActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.inlineNotice {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+}
+@media (max-width: 680px) {
+  .field {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .footerActions {
+    justify-content: flex-end;
+  }
+}

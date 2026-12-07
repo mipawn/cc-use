@@ -301,11 +301,16 @@ describe('Keys workspace model catalog & provider management', () => {
     expect(computeProviderReorder(['a', 'b'], 'missing', 'a')).toBeNull()
   })
 
-  it('opens embedded provider model catalog tab and queries only on explicit action', async () => {
+  it('keeps fetched models in a dedicated import modal rather than stacking two lists outside', async () => {
     await withPage(async () => {
       await clickTab('keysWorkspace.tabCatalog')
       expect(document.body.textContent).toContain('keys.providerModelList')
+      expect(document.body.querySelector('[data-fetched-row]')).toBeNull()
       expect(mocks.catalogPreview).not.toHaveBeenCalled()
+
+      await clickButton('keys.importFromProvider')
+      expect(document.body.textContent).toContain('keys.importModalTitle')
+
       await clickButton('keys.catalogLoad')
       expect(mocks.catalogPreview).toHaveBeenCalledTimes(1)
       expect(mocks.catalogPreview.mock.calls[0][0]).toEqual({
@@ -313,27 +318,56 @@ describe('Keys workspace model catalog & provider management', () => {
         apiKeyId: 'key-1',
         connectionConfig: { baseUrl: null, authScheme: 'bearer', userAgent: null },
       })
-      expect(document.body.textContent).toContain('cloud-model-a')
+      expect(document.body.querySelector('[data-fetched-row="cloud-model-a"]')).not.toBeNull()
     })
   })
 
-  it('adds fetched models incrementally into saved models and updates revision', async () => {
+  it('imports selected or unadded models from the import modal into the saved list without overwriting edits', async () => {
+    mocks.getCatalog.mockResolvedValue({
+      models: [{ id: 'cloud-model-a', displayName: 'Custom Edited A' }],
+      revision: 0,
+      updatedAt: null,
+    })
     await withPage(async () => {
       await clickTab('keysWorkspace.tabCatalog')
+      await clickButton('keys.importFromProvider')
       await clickButton('keys.catalogLoad')
-      const addButton = document.body.querySelector<HTMLButtonElement>(
-        '[data-fetched-row="cloud-model-a"] button',
+
+      // Default "unadded only" hides already-saved cloud-model-a; unchecking reveals it disabled.
+      expect(document.body.querySelector('[data-fetched-row="cloud-model-a"]')).toBeNull()
+      const onlyNewCheckbox = document.body.querySelector<HTMLInputElement>(
+        'input[aria-label="keys.onlyNewModels"]',
       )!
-      expect(addButton).not.toBeNull()
-      await act(async () => addButton.click())
+      expect(onlyNewCheckbox.checked).toBe(true)
+      await act(async () => onlyNewCheckbox.click())
       await flush()
-      expect(
-        document.body.querySelector('[data-model-row="cloud-model-a"]'),
-      ).not.toBeNull()
+
+      const rowACheckbox = document.body.querySelector<HTMLInputElement>(
+        '[data-fetched-row="cloud-model-a"] input[type="checkbox"]',
+      )!
+      expect(rowACheckbox.disabled).toBe(true)
+      expect(document.body.querySelector('[data-fetched-row="cloud-model-a"]')?.textContent).toContain(
+        'keys.alreadyAdded',
+      )
+
+      const rowBCheckbox = document.body.querySelector<HTMLInputElement>(
+        '[data-fetched-row="cloud-model-b"] input[type="checkbox"]',
+      )!
+      expect(rowBCheckbox.disabled).toBe(false)
+
+      await act(async () => rowBCheckbox.click())
+      await flush()
+      await clickButton('keys.importSelectedModels')
+
+      expect(document.body.querySelector('[data-model-row="cloud-model-a"]')).not.toBeNull()
+      expect(document.body.querySelector('[data-model-row="cloud-model-b"]')).not.toBeNull()
       await clickButton('keys.catalogSave')
       expect(mocks.saveCatalog).toHaveBeenCalledWith(
         'provider-1',
-        [{ id: 'cloud-model-a', displayName: 'cloud-model-a' }],
+        [
+          { id: 'cloud-model-a', displayName: 'Custom Edited A' },
+          { id: 'cloud-model-b', displayName: 'cloud-model-b' },
+        ],
         0,
       )
       expect(mocks.success).toHaveBeenCalledWith('keys.catalogSaved')

@@ -1,10 +1,9 @@
-import { useCallback, useMemo, useState } from 'react'
-import { Button, Checkbox, Input, Select, Tag, Tooltip, Typography } from 'antd'
-import { CheckOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Button, Checkbox, Input, Select, Typography } from 'antd'
+import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
 import type { ModelApiProtocol } from '@shared/types'
 import {
-  formatTokenCount,
   normalizeEfforts,
   REASONING_EFFORT_OPTIONS,
   type CatalogMode,
@@ -12,6 +11,7 @@ import {
   type ClientModel,
   type ClientModelConfig,
 } from '../../utils/modelMapping'
+import ModelCapabilityBadges from './ModelCapabilityBadges'
 import { useModelEditorActions, type ModelEditorActions } from './ModelEditorView'
 import styles from './ModelMappingEditor.module.css'
 
@@ -106,6 +106,9 @@ interface Props {
   onEnrichManualModel?: (model: ClientModel) => Promise<ClientModel>
   /** Provider management persists a list, not a client's runtime catalog strategy. */
   providerManagement?: boolean
+  toolbarExtra?: ReactNode
+  emptyAction?: ReactNode
+  onModelsChange?: (models: ClientModel[]) => void
   disabled?: boolean
   onCommit: (patch: Pick<ClientModelConfig, 'catalogMode' | 'models'>) => void
   onBack: (draft: ModelCatalogDraft, dirty: boolean) => void
@@ -117,6 +120,9 @@ export default function ModelCatalogManager({
   catalog,
   onEnrichManualModel,
   providerManagement = false,
+  toolbarExtra,
+  emptyAction,
+  onModelsChange,
   disabled = false,
   onCommit,
   onBack,
@@ -129,8 +135,13 @@ export default function ModelCatalogManager({
   const [renaming, setRenaming] = useState<string>()
   const [search, setSearch] = useState(initialDraft?.search ?? '')
   const [selectedOnly, setSelectedOnly] = useState(initialDraft?.selectedOnly ?? false)
-  const [onlyNew, setOnlyNew] = useState(false)
   const [error, setError] = useState('')
+  const onModelsChangeRef = useRef(onModelsChange)
+  onModelsChangeRef.current = onModelsChange
+
+  useEffect(() => {
+    onModelsChangeRef.current?.(models)
+  }, [models])
 
   const base = catalog?.models ?? EMPTY_MODELS
   const suppliedById = useMemo(() => new Map(base.map((model) => [model.id, model])), [base])
@@ -143,6 +154,15 @@ export default function ModelCatalogManager({
     setModels((previous) => previous.filter((model) => model.id !== id))
   const replaceOne = (model: ClientModel) =>
     setModels((previous) => unique([...previous.filter((entry) => entry.id !== model.id), model]))
+  const mergeModels = useCallback((incoming: ClientModel[]) => {
+    if (!incoming.length) return
+    setModels((previous) => {
+      const existing = new Set(previous.map((item) => item.id))
+      const additions = incoming.filter((item) => !existing.has(item.id))
+      return additions.length ? [...previous, ...additions] : previous
+    })
+    setError('')
+  }, [])
 
   const confirm = useCallback(() => {
     if (disabled) return
@@ -184,6 +204,7 @@ export default function ModelCatalogManager({
     confirm,
     back,
     confirmText: t(providerManagement ? 'keys.catalogSave' : 'keys.applyModelDraft'),
+    mergeModels,
   })
 
   const modelApiOptions = useMemo(
@@ -193,11 +214,6 @@ export default function ModelCatalogManager({
         label: t(`keys.modelApiOptions.${protocol}`),
       })),
     [t],
-  )
-
-  const newFetchedModels = useMemo(
-    () => base.filter((model) => !ids.has(model.id)),
-    [base, ids],
   )
 
   const matchesSearch = (model: ClientModel) =>
@@ -210,7 +226,6 @@ export default function ModelCatalogManager({
   )
 
   const savedVisible = models.filter(matchesSearch)
-  const fetchedVisible = base.filter((model) => (!onlyNew || !ids.has(model.id)) && matchesSearch(model))
 
   const addManual = () => {
     if (disabled) return
@@ -390,14 +405,17 @@ export default function ModelCatalogManager({
             {t('keys.selectedOnly')}
           </Checkbox>
         )}
-        <Button
-          size='small'
-          icon={<PlusOutlined />}
-          disabled={disabled || manual !== null}
-          onClick={() => setManual({ id: '', displayName: '' })}
-        >
-          {t('keys.manualAddModel')}
-        </Button>
+        <div className={styles.sourceButtons}>
+          {toolbarExtra}
+          <Button
+            size='small'
+            icon={<PlusOutlined />}
+            disabled={disabled || manual !== null}
+            onClick={() => setManual({ id: '', displayName: '' })}
+          >
+            {t('keys.manualAddModel')}
+          </Button>
+        </div>
       </div>
       {!providerManagement && (
         <div className={styles.catalogStatus}>
@@ -479,22 +497,13 @@ export default function ModelCatalogManager({
               </Button>
             )}
           </div>
-          <div className={styles.catalogList} aria-label={t('keys.savedModelsSection', { count: models.length })}>
+          <div
+            className={`${styles.catalogList} ${styles.providerCatalogList}`}
+            aria-label={t('keys.savedModelsSection', { count: models.length })}
+          >
             {savedVisible.map((model) => {
               const supplied = suppliedById.get(model.id)
               const effective = mergeEffectiveModel(model, supplied, model)
-              const capacityLabel =
-                effective.contextWindow || effective.maxOutputTokens
-                  ? [
-                      effective.contextWindow ? formatTokenCount(effective.contextWindow) : '—',
-                      effective.maxOutputTokens ? formatTokenCount(effective.maxOutputTokens) : '—',
-                    ].join(' / ')
-                  : null
-              const reasoningBadge = effective.reasoningEfforts?.length
-                ? `${t('keys.supportsReasoningShort')} · ${effective.reasoningEfforts[0]}~${effective.reasoningEfforts[effective.reasoningEfforts.length - 1]}`
-                : effective.supportsReasoning === true
-                  ? t('keys.supportsReasoningShort')
-                  : null
               return (
                 <div className={styles.catalogRow} key={model.id} data-model-row={model.id}>
                   <div className={styles.modelIdentity}>
@@ -505,49 +514,15 @@ export default function ModelCatalogManager({
                       <Text type='secondary'>{model.displayName}</Text>
                     )}
                   </div>
-                  {effective.api && <Tag>{effective.api}</Tag>}
-                  {capacityLabel && (
-                    <Tooltip
-                      title={t('keys.modelCapacityHint', {
-                        context: effective.contextWindow
-                          ? effective.contextWindow.toLocaleString()
-                          : '—',
-                        output: effective.maxOutputTokens
-                          ? effective.maxOutputTokens.toLocaleString()
-                          : '—',
-                      })}
-                    >
-                      <span className={styles.capacityBadge}>{capacityLabel}</span>
-                    </Tooltip>
-                  )}
-                  {effective.supportsImage === true && (
-                    <Tooltip title={t('keys.supportsImageHint')}>
-                      <span className={styles.capabilityBadge}>{t('keys.supportsImageShort')}</span>
-                    </Tooltip>
-                  )}
-                  {reasoningBadge && (
-                    <Tooltip
-                      title={
-                        effective.reasoningEfforts?.length
-                          ? t('keys.supportsReasoningHint', {
-                              efforts: effective.reasoningEfforts.join(' / '),
-                            })
-                          : t('keys.supportsReasoningBasicHint')
-                      }
-                    >
-                      <span className={styles.capabilityBadge}>{reasoningBadge}</span>
-                    </Tooltip>
-                  )}
-                  <Tooltip title={t('keys.renameModel')}>
-                    <Button
-                      type='text'
-                      size='small'
-                      icon={<EditOutlined />}
-                      disabled={disabled}
-                      aria-label={`${model.id} ${t('keys.renameModel')}`}
-                      onClick={() => setRenaming(renaming === model.id ? undefined : model.id)}
-                    />
-                  </Tooltip>
+                  <ModelCapabilityBadges model={effective} showApi />
+                  <Button
+                    type='text'
+                    size='small'
+                    icon={<EditOutlined />}
+                    disabled={disabled}
+                    aria-label={`${model.id} ${t('keys.renameModel')}`}
+                    onClick={() => setRenaming(renaming === model.id ? undefined : model.id)}
+                  />
                   <Button
                     type='text'
                     size='small'
@@ -564,85 +539,16 @@ export default function ModelCatalogManager({
               )
             })}
             {!savedVisible.length && (
-              <Text type='secondary' className={styles.empty}>
-                {t('keys.noMatchingModels')}
-              </Text>
-            )}
-          </div>
-
-          {base.length > 0 && (
-            <>
-              <div className={styles.catalogStatus} style={{ marginTop: 12 }}>
-                <div>
-                  <Text strong>{t('keys.fetchedModelsSection', { count: base.length })}</Text>
-                  <Text type='secondary' style={{ display: 'block', fontSize: 12 }}>
-                    {t('keys.fetchedModelsHint')}
-                  </Text>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <Checkbox
-                    checked={onlyNew}
-                    aria-label={t('keys.onlyNewModels')}
-                    onChange={(event) => setOnlyNew(event.target.checked)}
-                  >
-                    {t('keys.onlyNewModels')}
-                  </Checkbox>
-                  {newFetchedModels.length > 0 && (
-                    <Button
-                      size='small'
-                      icon={<PlusOutlined />}
-                      disabled={disabled}
-                      onClick={() => {
-                        setModels((previous) => unique([...previous, ...newFetchedModels]))
-                        setError('')
-                      }}
-                    >
-                      {t('keys.addAllNewModels', { count: newFetchedModels.length })}
-                    </Button>
-                  )}
-                </div>
-              </div>
-              <div
-                className={styles.catalogList}
-                aria-label={t('keys.fetchedModelsSection', { count: base.length })}
-              >
-                {fetchedVisible.map((model) => {
-                  const alreadyAdded = ids.has(model.id)
-                  return (
-                    <div className={styles.catalogRow} key={model.id} data-fetched-row={model.id}>
-                      <div className={styles.modelIdentity}>
-                        <code>{model.id}</code>
-                        <Text type='secondary'>{model.displayName}</Text>
-                      </div>
-                      {model.api && <Tag>{model.api}</Tag>}
-                      {alreadyAdded ? (
-                        <Tag icon={<CheckOutlined />} color='default'>
-                          {t('keys.alreadyAdded')}
-                        </Tag>
-                      ) : (
-                        <Button
-                          size='small'
-                          icon={<PlusOutlined />}
-                          disabled={disabled}
-                          onClick={() => {
-                            setOne(model)
-                            setError('')
-                          }}
-                        >
-                          {t('keys.addToSaved')}
-                        </Button>
-                      )}
-                    </div>
-                  )
-                })}
-                {!fetchedVisible.length && (
-                  <Text type='secondary' className={styles.empty}>
-                    {t('keys.noMatchingModels')}
-                  </Text>
+              <div className={styles.empty}>
+                <Text type='secondary'>
+                  {t(search.trim() ? 'keys.noMatchingModels' : 'keys.providerModelsEmptyHint')}
+                </Text>
+                {!search.trim() && emptyAction && (
+                  <div style={{ marginTop: 10 }}>{emptyAction}</div>
                 )}
               </div>
-            </>
-          )}
+            )}
+          </div>
         </>
       ) : (
         <div className={styles.catalogList}>
@@ -650,23 +556,6 @@ export default function ModelCatalogManager({
             const configured = models.find((entry) => entry.id === model.id)
             const supplied = suppliedById.get(model.id)
             const effective = mergeEffectiveModel(configured, supplied, model)
-            const effectiveContext = effective.contextWindow
-            const effectiveOutput = effective.maxOutputTokens
-            const effectiveImage = effective.supportsImage
-            const effectiveEfforts = effective.reasoningEfforts
-            const effectiveReasoning = effective.supportsReasoning
-            const capacityLabel =
-              effectiveContext || effectiveOutput
-                ? [
-                    effectiveContext ? formatTokenCount(effectiveContext) : '—',
-                    effectiveOutput ? formatTokenCount(effectiveOutput) : '—',
-                  ].join(' / ')
-                : null
-            const reasoningBadge = effectiveEfforts?.length
-              ? `${t('keys.supportsReasoningShort')} · ${effectiveEfforts[0]}~${effectiveEfforts[effectiveEfforts.length - 1]}`
-              : effectiveReasoning === true
-                ? t('keys.supportsReasoningShort')
-                : null
             const checked = Boolean(configured)
             return (
               <div className={styles.catalogRow} key={model.id} data-model-row={model.id}>
@@ -688,32 +577,7 @@ export default function ModelCatalogManager({
                     <Text type='secondary'>{configured?.displayName || model.displayName}</Text>
                   )}
                 </div>
-                {capacityLabel && (
-                  <Tooltip
-                    title={t('keys.modelCapacityHint', {
-                      context: effectiveContext ? effectiveContext.toLocaleString() : '—',
-                      output: effectiveOutput ? effectiveOutput.toLocaleString() : '—',
-                    })}
-                  >
-                    <span className={styles.capacityBadge}>{capacityLabel}</span>
-                  </Tooltip>
-                )}
-                {effectiveImage === true && (
-                  <Tooltip title={t('keys.supportsImageHint')}>
-                    <span className={styles.capabilityBadge}>{t('keys.supportsImageShort')}</span>
-                  </Tooltip>
-                )}
-                {reasoningBadge && (
-                  <Tooltip
-                    title={
-                      effectiveEfforts?.length
-                        ? t('keys.supportsReasoningHint', { efforts: effectiveEfforts.join(' / ') })
-                        : t('keys.supportsReasoningBasicHint')
-                    }
-                  >
-                    <span className={styles.capabilityBadge}>{reasoningBadge}</span>
-                  </Tooltip>
-                )}
+                <ModelCapabilityBadges model={effective} />
                 <span className={styles.cacheBadge}>
                   {t(
                     configured
@@ -723,16 +587,14 @@ export default function ModelCatalogManager({
                       : 'keys.catalogCandidateShort',
                   )}
                 </span>
-                <Tooltip title={t('keys.renameModel')}>
-                  <Button
-                    type='text'
-                    size='small'
-                    icon={<EditOutlined />}
-                    disabled={disabled || !checked}
-                    aria-label={`${model.id} ${t('keys.renameModel')}`}
-                    onClick={() => setRenaming(renaming === model.id ? undefined : model.id)}
-                  />
-                </Tooltip>
+                <Button
+                  type='text'
+                  size='small'
+                  icon={<EditOutlined />}
+                  disabled={disabled || !checked}
+                  aria-label={`${model.id} ${t('keys.renameModel')}`}
+                  onClick={() => setRenaming(renaming === model.id ? undefined : model.id)}
+                />
                 {configured && (
                   <Button
                     type='text'
