@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Alert, Button, Tooltip, theme } from 'antd'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { Alert, Button, theme } from 'antd'
 import { useTranslation } from 'react-i18next'
 import { getApi } from '../../api'
 import type { DailyTrendItem } from '@shared/types'
@@ -15,6 +16,14 @@ const WEEKDAY_LABELS = {
   zh: ['一', '二', '三', '四', '五', '六', '日'],
   en: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
 }
+
+const TOOLTIP_HIDE_DELAY_MS = 80
+const TOOLTIP_UNMOUNT_DELAY_MS = 160
+const TOOLTIP_OFFSET_PX = 10
+const TOOLTIP_VIEWPORT_MARGIN_PX = 12
+const TOOLTIP_MIN_ESTIMATED_WIDTH = 176
+const TOOLTIP_TOP_FLIP_THRESHOLD = 76
+const TOOLTIP_ARROW_EDGE_PADDING_PX = 14
 
 function toLocalDateKey(d: Date): string {
   const offsetMs = d.getTimezoneOffset() * 60_000
@@ -56,6 +65,33 @@ interface HeatmapWeek {
   firstMonthKey: string | null
 }
 
+interface ActiveTooltip {
+  day: HeatmapDay
+  level: number
+  x: number
+  y: number
+  arrowOffset: number
+  placement: 'top' | 'bottom'
+}
+
+function computeTooltipPosition(
+  rect: DOMRect,
+  measuredWidth: number | undefined,
+): Pick<ActiveTooltip, 'x' | 'y' | 'arrowOffset' | 'placement'> {
+  const cellCenterX = rect.left + rect.width / 2
+  const placement: 'top' | 'bottom' = rect.top < TOOLTIP_TOP_FLIP_THRESHOLD ? 'bottom' : 'top'
+  const y = placement === 'top' ? rect.top - TOOLTIP_OFFSET_PX : rect.bottom + TOOLTIP_OFFSET_PX
+  const halfWidth = Math.max(measuredWidth ?? 0, TOOLTIP_MIN_ESTIMATED_WIDTH) / 2
+  const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280
+  const minX = TOOLTIP_VIEWPORT_MARGIN_PX + halfWidth
+  const maxX = Math.max(minX, viewportWidth - TOOLTIP_VIEWPORT_MARGIN_PX - halfWidth)
+  const x = Math.min(Math.max(cellCenterX, minX), maxX)
+  const maxArrowShift = Math.max(0, halfWidth - TOOLTIP_ARROW_EDGE_PADDING_PX)
+  const arrowOffset = Math.min(Math.max(cellCenterX - x, -maxArrowShift), maxArrowShift)
+
+  return { x, y, arrowOffset, placement }
+}
+
 export default function UsageHeatmap({ year, onDateSelect }: Props) {
   const { token } = theme.useToken()
   const { t, i18n } = useTranslation()
@@ -67,7 +103,112 @@ export default function UsageHeatmap({ year, onDateSelect }: Props) {
   const [failed, setFailed] = useState(false)
   const [reload, setReload] = useState(0)
 
+  const [activeTooltip, setActiveTooltip] = useState<ActiveTooltip | null>(null)
+  const [tooltipOpen, setTooltipOpen] = useState(false)
+  const [tooltipGliding, setTooltipGliding] = useState(false)
+  const tooltipCardRef = useRef<HTMLDivElement | null>(null)
+  const isOpenRef = useRef(false)
+  const hideTimerRef = useRef<number | null>(null)
+  const unmountTimerRef = useRef<number | null>(null)
+  const openFrameRef = useRef<number | null>(null)
+
   const weekdayLabels = i18n.language.startsWith('zh') ? WEEKDAY_LABELS.zh : WEEKDAY_LABELS.en
+
+  const clearTooltipTimers = useCallback(() => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current)
+      hideTimerRef.current = null
+    }
+    if (unmountTimerRef.current !== null) {
+      window.clearTimeout(unmountTimerRef.current)
+      unmountTimerRef.current = null
+    }
+    if (openFrameRef.current !== null) {
+      window.cancelAnimationFrame(openFrameRef.current)
+      openFrameRef.current = null
+    }
+  }, [])
+
+  const dismissTooltipImmediately = useCallback(() => {
+    clearTooltipTimers()
+    isOpenRef.current = false
+    setTooltipOpen(false)
+    setTooltipGliding(false)
+    setActiveTooltip(null)
+  }, [clearTooltipTimers])
+
+  const handleCellEnter = useCallback(
+    (day: HeatmapDay, level: number, target: HTMLElement) => {
+      if (!day.inRange || day.isFuture) return
+      clearTooltipTimers()
+      const pos = computeTooltipPosition(
+        target.getBoundingClientRect(),
+        tooltipCardRef.current?.offsetWidth,
+      )
+      const shouldGlide = isOpenRef.current
+      isOpenRef.current = true
+      setTooltipGliding(shouldGlide)
+      setActiveTooltip({ day, level, ...pos })
+
+      if (shouldGlide) {
+        setTooltipOpen(true)
+        return
+      }
+
+      // Mount with data-open="false" first so the browser paints the initial frame before transitioning.
+      setTooltipOpen(false)
+      openFrameRef.current = window.requestAnimationFrame(() => {
+        openFrameRef.current = null
+        setTooltipOpen(true)
+      })
+    },
+    [clearTooltipTimers],
+  )
+
+  const handleCellLeave = useCallback(() => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current)
+    }
+    if (unmountTimerRef.current !== null) {
+      window.clearTimeout(unmountTimerRef.current)
+      unmountTimerRef.current = null
+    }
+    hideTimerRef.current = window.setTimeout(() => {
+      hideTimerRef.current = null
+      isOpenRef.current = false
+      setTooltipOpen(false)
+      unmountTimerRef.current = window.setTimeout(() => {
+        unmountTimerRef.current = null
+        setTooltipGliding(false)
+        setActiveTooltip(null)
+      }, TOOLTIP_UNMOUNT_DELAY_MS)
+    }, TOOLTIP_HIDE_DELAY_MS)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      clearTooltipTimers()
+    }
+  }, [clearTooltipTimers])
+
+  useEffect(() => {
+    if (loading) {
+      dismissTooltipImmediately()
+    }
+  }, [year, loading, dismissTooltipImmediately])
+
+  useEffect(() => {
+    if (!activeTooltip) return
+    const handleViewportChange = () => {
+      dismissTooltipImmediately()
+    }
+    window.addEventListener('scroll', handleViewportChange, { capture: true, passive: true })
+    window.addEventListener('resize', handleViewportChange, { passive: true })
+    return () => {
+      window.removeEventListener('scroll', handleViewportChange, { capture: true })
+      window.removeEventListener('resize', handleViewportChange)
+    }
+  }, [activeTooltip, dismissTooltipImmediately])
 
   useEffect(() => {
     let cancelled = false
@@ -304,46 +445,27 @@ export default function UsageHeatmap({ year, onDateSelect }: Props) {
               <div key={week.key} className={styles.heatmapWeekColumn}>
                 {week.days.map((day) => {
                   const level = getHeatLevel(day.heatValue)
-                  const tooltipContent = (
-                    <div className={styles.tooltipContent}>
-                      <div className={styles.tooltipDate}>{day.dateStr}</div>
-                      <div className={styles.tooltipRow}>
-                        <span
-                          className={styles.tooltipDot}
-                          style={{ background: heatmapBackgrounds[level] }}
-                        />
-                        <span>
-                          <span className={styles.tooltipCost}>
-                            {`${formatTokenCount(day.tokens, language)} Token`}
-                          </span>
-                          <span className={styles.tooltipSep}>·</span>
-                          <span>
-                            {day.requests} {t('dashboard.requests')}
-                          </span>
-                        </span>
-                      </div>
-                    </div>
-                  )
 
                   return (
-                    <Tooltip
+                    <button
                       key={day.dateStr}
-                      title={tooltipContent}
-                      mouseEnterDelay={0.05}
-                      placement='top'
-                    >
-                      <button
-                        type='button'
-                        disabled={
-                          !onDateSelect || !day.inRange || day.isFuture || loading || failed
-                        }
-                        onClick={() => onDateSelect?.(day.dateStr)}
-                        className={styles.heatmapCell}
-                        data-empty={day.inRange && !day.isFuture && day.heatValue === 0}
-                        style={getHeatmapCellStyle(level, day.isToday, day.isFuture, day.inRange)}
-                        aria-label={`${day.dateStr} ${formatExactTokenCount(day.tokens, language)} Token ${day.requests} ${t('dashboard.requests')}`}
-                      />
-                    </Tooltip>
+                      type='button'
+                      disabled={
+                        !onDateSelect || !day.inRange || day.isFuture || loading || failed
+                      }
+                      onMouseEnter={(e) => handleCellEnter(day, level, e.currentTarget)}
+                      onMouseLeave={handleCellLeave}
+                      onFocus={(e) => handleCellEnter(day, level, e.currentTarget)}
+                      onBlur={handleCellLeave}
+                      onClick={() => {
+                        dismissTooltipImmediately()
+                        onDateSelect?.(day.dateStr)
+                      }}
+                      className={styles.heatmapCell}
+                      data-empty={day.inRange && !day.isFuture && day.heatValue === 0}
+                      style={getHeatmapCellStyle(level, day.isToday, day.isFuture, day.inRange)}
+                      aria-label={`${day.dateStr} ${formatExactTokenCount(day.tokens, language)} Token ${day.requests} ${t('dashboard.requests')}`}
+                    />
                   )
                 })}
               </div>
@@ -365,6 +487,55 @@ export default function UsageHeatmap({ year, onDateSelect }: Props) {
         </div>
         <span className={styles.legendLabel}>{t('dashboard.heatmapMore')}</span>
       </div>
+
+      {activeTooltip &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className={styles.floatingTooltipAnchor}
+            data-gliding={tooltipGliding ? 'true' : 'false'}
+            style={{
+              transform: `translate3d(${activeTooltip.x}px, ${activeTooltip.y}px, 0)`,
+            }}
+          >
+            <div className={styles.floatingTooltipOffset} data-placement={activeTooltip.placement}>
+              <div
+                ref={tooltipCardRef}
+                role='tooltip'
+                className={styles.floatingTooltipCard}
+                data-open={tooltipOpen ? 'true' : 'false'}
+                data-placement={activeTooltip.placement}
+              >
+                <div className={styles.tooltipContent}>
+                  <div className={styles.tooltipDate}>{activeTooltip.day.dateStr}</div>
+                  <div className={styles.tooltipRow}>
+                    <span
+                      className={styles.tooltipDot}
+                      style={{ background: heatmapBackgrounds[activeTooltip.level] }}
+                    />
+                    <span>
+                      <span className={styles.tooltipCost}>
+                        {`${formatTokenCount(activeTooltip.day.tokens, language)} Token`}
+                      </span>
+                      <span className={styles.tooltipSep}>·</span>
+                      <span>
+                        {activeTooltip.day.requests} {t('dashboard.requests')}
+                      </span>
+                    </span>
+                  </div>
+                </div>
+                <span
+                  className={styles.floatingTooltipArrow}
+                  data-placement={activeTooltip.placement}
+                  style={{
+                    ['--arrow-offset' as string]: `${activeTooltip.arrowOffset}px`,
+                  }}
+                />
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   )
 }
