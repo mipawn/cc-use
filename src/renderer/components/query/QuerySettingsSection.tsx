@@ -57,6 +57,9 @@ interface QuerySettingsSectionProps {
    * invalidate what an earlier run of it returned. Memoize with `useCallback`.
    */
   onDraftTest: (input: QuerySectionTestInput) => Promise<QueryTestResult>
+  /** Independent storage for custom script so switching named schemes never loses it. */
+  customScript?: string
+  onCustomScriptChange?: (nextScript: string) => void
   className?: string
 }
 
@@ -66,6 +69,8 @@ export default function QuerySettingsSection({
   onChange,
   testVisible,
   onDraftTest,
+  customScript,
+  onCustomScriptChange,
   className,
 }: QuerySettingsSectionProps) {
   const { t } = useTranslation()
@@ -144,10 +149,15 @@ export default function QuerySettingsSection({
 
   const handleSchemeChange = (nextId: string) => {
     if (nextId === CUSTOM_SCHEME_ID) {
-      // Custom is the advanced path: the switch stays as the user left it, the
-      // script text is untouched, and the editor still needs its explicit click.
+      // Custom is the advanced path: the switch stays as the user left it,
+      // and when independent customScript storage is wired, restore it verbatim.
       lastSelectedWasChoiceRef.current = false
-      onChange({ ...value, schemeId: CUSTOM_SCHEME_ID })
+      setEditorOpen(true)
+      onChange({
+        ...value,
+        schemeId: CUSTOM_SCHEME_ID,
+        script: customScript !== undefined ? customScript : value.script,
+      })
       return
     }
     const scheme = schemes.find((item) => item.id === nextId)
@@ -161,12 +171,21 @@ export default function QuerySettingsSection({
   const handleEnabledChange = (checked: boolean) => {
     // The switch is the only place the query changes state without being asked
     // to prove a scheme: nothing above it enables on behalf of the user (D3).
+    // If a built-in scheme was preselected without script text (e.g. preset seed),
+    // materialize its script so toggling ON produces a runnable query.
     lastSelectedWasChoiceRef.current = false
+    if (checked && !value.script.trim() && selectedScheme) {
+      onChange({ ...value, enabled: true, script: selectedScheme.script })
+      return
+    }
     onChange({ ...value, enabled: checked })
   }
 
   const handleScriptChange = (script: string) => {
     onChange({ ...value, script })
+    if (value.schemeId === CUSTOM_SCHEME_ID) {
+      onCustomScriptChange?.(script)
+    }
   }
 
   const openCustomFromScheme = () => {
@@ -174,6 +193,7 @@ export default function QuerySettingsSection({
     // `basedOnScheme` keeps the script verbatim — the point is to start from
     // the current text (a scheme's or a variant of it), never to rewrite it.
     lastSelectedWasChoiceRef.current = false
+    onCustomScriptChange?.(value.script)
     onChange({ ...value, schemeId: CUSTOM_SCHEME_ID })
   }
 

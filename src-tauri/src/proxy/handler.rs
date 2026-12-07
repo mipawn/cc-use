@@ -6,8 +6,8 @@ use crate::proxy::{ProxyState, RequestPermits};
 use crate::shared_runtime::gateway_connection::{self, GatewayConnection, GatewayTraffic};
 use crate::shared_runtime::gateway_model_policy;
 use crate::shared_runtime::{
-    classify_request_auth, decide_route_plan, infer_upstream_family_from_path, user_agent,
-    RequestAuth, RoutePlan, UpstreamFamily,
+    classify_request_auth_with_style, decide_route_plan, infer_upstream_family_from_path,
+    strip_query_param, user_agent, InboundAuthStyle, RequestAuth, RoutePlan, UpstreamFamily,
 };
 
 use axum::{
@@ -57,6 +57,8 @@ struct RouteExecution {
     /// Resolved gateway connection. One instance is used by model discovery,
     /// HTTP/SSE forwarding and the WebSocket handshake.
     gateway: Option<GatewayConnection>,
+    /// Inbound credential transport style for Gateway `auto` auth mirroring.
+    inbound_style: Option<InboundAuthStyle>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -336,18 +338,25 @@ pub async fn proxy_handler(
         .get("x-api-key")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
+    let x_goog_api_key = req
+        .headers()
+        .get("x-goog-api-key")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let req_query = req.uri().query().map(str::to_string);
     let req_path = req
         .uri()
         .path_and_query()
         .map(|pq| pq.as_str().to_string())
         .unwrap_or_else(|| "/".to_string());
+    let logged_req_path = strip_query_param(&req_path, "key");
     // NB: path-based family inference only matters for PassThrough (i.e.
     // when we're forwarding to official anthropic/openai on the user's
     // behalf). Session-routed requests carry their provider via the
     // session token, so we must not reject them here just because the
     // CLI uses the vanilla `/v1/messages` path (without any /claude or
     // /openai/v1 prefix). Defer the inference to the PassThrough branch.
-    let request_auth = classify_request_auth(
+    let (request_auth, inbound_style) = classify_request_auth_with_style(
         if auth_header.is_empty() {
             None
         } else {
@@ -358,13 +367,19 @@ pub async fn proxy_handler(
         } else {
             Some(x_api_key)
         },
+        if x_goog_api_key.is_empty() {
+            None
+        } else {
+            Some(x_goog_api_key)
+        },
+        req_query.as_deref(),
     );
 
     let mut emit = EmitCtx {
         state: &state,
         request_id: &request_id,
         method: &method_str,
-        path: &req_path,
+        path: &logged_req_path,
         start_time,
         model: None,
         request_kind: None,
@@ -412,7 +427,7 @@ pub async fn proxy_handler(
             }
         };
         let route_plan = route_plan_with_codex_takeover_fallback(&db, &req_path, &request_auth);
-        match build_route_execution(&db, &req_path, route_plan, &emit) {
+        match build_route_execution(&db, &req_path, route_plan, inbound_style, &emit) {
             Ok(re) => re,
             Err(resp) => return Err(resp),
         }
@@ -436,12 +451,12 @@ pub async fn proxy_handler(
                 .map_err(|_| "Database lock failed".to_string())
                 .and_then(|db| {
                     let catalog = db.provider_model_catalog_get(&provider.id)?;
-                    let pref = crate::services::models_dev::get_provider_preference(&db, &provider.id)
-                        .ok()
-                        .flatten();
+                    let pref =
+                        crate::services::models_dev::get_provider_preference(&db, &provider.id)
+                            .ok()
+                            .flatten();
                     Ok((catalog, pref))
-                })
-            {
+                }) {
                 Ok(pair) => pair,
                 Err(error) => {
                     emit.upstream_error(
@@ -453,48 +468,79 @@ pub async fn proxy_handler(
                     return Err(error_response(StatusCode::INTERNAL_SERVER_ERROR, &error));
                 }
             };
-            let models =
-                if let Some(index) = crate::services::models_dev::cached_index_sync() {
-                    let preferred = crate::services::models_dev::resolve_provider_id(
-                        &index,
-                        provider,
-                        saved_pref.as_deref(),
+            let models = if let Some(index) = crate::services::models_dev::cached_index_sync() {
+                let preferred = crate::services::models_dev::resolve_provider_id(
+                    &index,
+                    provider,
+                    saved_pref.as_deref(),
+                );
+                crate::services::models_dev::enrich_client_models(
+                    saved.models,
+                    &index,
+                    preferred.as_deref(),
+                )
+            } else {
+                saved.models
+            };
+            let is_gemini_discovery =
+                gateway_model_policy::is_gemini_discovery_path(req.uri().path())
+                    || matches!(
+                        route_execution.inbound_style,
+                        Some(InboundAuthStyle::XGoogApiKey | InboundAuthStyle::QueryKey)
                     );
-                    crate::services::models_dev::enrich_client_models(
-                        saved.models,
-                        &index,
-                        preferred.as_deref(),
-                    )
-                } else {
-                    saved.models
-                };
-            let data = models
-                .iter()
-                .map(|model| {
-                    let name = if model.display_name.trim().is_empty() {
-                        model.id.as_str()
-                    } else {
-                        model.display_name.as_str()
-                    };
-                    let mut entry = serde_json::json!({
-                        "id": model.id,
-                        "object": "model",
-                        "created": 0,
-                        "display_name": name,
-                        "name": name,
-                        "owned_by": "gateway"
-                    });
-                    crate::shared_runtime::model_mapping::attach_model_metadata(
-                        &mut entry,
-                        model,
-                    );
-                    entry
-                })
-                .collect::<Vec<_>>();
+            let body_json = if is_gemini_discovery {
+                let gemini_models = models
+                    .iter()
+                    .map(|model| {
+                        let name = if model.display_name.trim().is_empty() {
+                            model.id.as_str()
+                        } else {
+                            model.display_name.as_str()
+                        };
+                        let mut entry = serde_json::json!({
+                            "name": format!("models/{}", model.id),
+                            "displayName": name,
+                            "supportedGenerationMethods": ["generateContent"],
+                        });
+                        if let Some(ctx) = model.context_window {
+                            entry["inputTokenLimit"] = serde_json::json!(ctx);
+                        }
+                        if let Some(out) = model.max_output_tokens {
+                            entry["outputTokenLimit"] = serde_json::json!(out);
+                        }
+                        entry
+                    })
+                    .collect::<Vec<_>>();
+                serde_json::json!({"models": gemini_models})
+            } else {
+                let data = models
+                    .iter()
+                    .map(|model| {
+                        let name = if model.display_name.trim().is_empty() {
+                            model.id.as_str()
+                        } else {
+                            model.display_name.as_str()
+                        };
+                        let mut entry = serde_json::json!({
+                            "id": model.id,
+                            "object": "model",
+                            "created": 0,
+                            "display_name": name,
+                            "name": name,
+                            "owned_by": "gateway"
+                        });
+                        crate::shared_runtime::model_mapping::attach_model_metadata(
+                            &mut entry, model,
+                        );
+                        entry
+                    })
+                    .collect::<Vec<_>>();
+                serde_json::json!({"object":"list","data":data})
+            };
             state.emit_console(ConsoleEvent::ok(
                 &request_id,
                 &method_str,
-                &req_path,
+                &logged_req_path,
                 200,
                 start_time.elapsed().as_millis() as u64,
                 &route_execution.upstream_url,
@@ -502,7 +548,7 @@ pub async fn proxy_handler(
                 key_alias,
                 false,
             ));
-            return Ok(axum::Json(serde_json::json!({"object":"list","data":data})).into_response());
+            return Ok(axum::Json(body_json).into_response());
         }
     }
 
@@ -586,7 +632,7 @@ pub async fn proxy_handler(
             state.emit_console(ConsoleEvent::ok(
                 &request_id,
                 &method_str,
-                &req_path,
+                &logged_req_path,
                 200,
                 start_time.elapsed().as_millis() as u64,
                 &route_execution.upstream_url,
@@ -756,12 +802,13 @@ pub async fn proxy_handler(
         // One policy for every gateway path: filter protected/hop-by-hop
         // headers, merge provider additive headers, apply the explicit gateway
         // auth, then the final User-Agent priority.
-        match gateway_connection::build_headers(
+        match gateway_connection::build_headers_with_style(
             Some(&headers),
             provider,
             connection,
             GatewayTraffic::Forward,
             None,
+            route_execution.inbound_style,
         ) {
             Ok(gateway_headers) => headers = gateway_headers,
             Err(error) => {
@@ -791,25 +838,31 @@ pub async fn proxy_handler(
         }
     };
 
+    let req_only_path = req_path.split('?').next().unwrap_or(&req_path);
     if let Some(allowed) = gateway_allowed_models.as_deref() {
-        if let Err((status, reason)) =
-            gateway_model_policy::validate_gateway_body(allowed, &body_bytes)
-        {
+        if let Err((status, reason)) = gateway_model_policy::validate_gateway_body_for_path(
+            req_only_path,
+            allowed,
+            &body_bytes,
+        ) {
             emit.reject(reason);
             return Err(error_response(status, reason));
         }
     }
 
+    let gemini_path_info = gateway_model_policy::parse_gemini_inference_path(req_only_path);
     let request_json = serde_json::from_slice::<serde_json::Value>(&body_bytes).ok();
     let request_model = request_json
         .as_ref()
         .and_then(|v| v.get("model").and_then(|m| m.as_str()))
-        .map(|s| s.to_string());
+        .map(|s| s.to_string())
+        .or_else(|| gemini_path_info.map(|info| info.model_id.to_string()));
     let request_declares_stream = request_json
         .as_ref()
         .and_then(|v| v.get("stream"))
         .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+        .unwrap_or(false)
+        || gemini_path_info.is_some_and(|info| info.action == "streamGenerateContent");
     let body_bytes = apply_model_mapping(body_bytes, &route_execution);
     let is_claude_messages = matches!(
         route_execution.cli_type.as_deref(),
@@ -846,7 +899,8 @@ pub async fn proxy_handler(
                 .get("model")
                 .and_then(|model| model.as_str())
                 .map(str::to_string)
-        });
+        })
+        .or_else(|| gemini_path_info.map(|info| info.model_id.to_string()));
 
     // From here on every event for this request can name the model and kind,
     // which is what the console list shows instead of the upstream URL.
@@ -900,7 +954,7 @@ pub async fn proxy_handler(
         state.clone(),
         &request_id,
         &method_str,
-        &req_path,
+        &logged_req_path,
         &route_execution.upstream_url,
         provider_snapshot.clone(),
         key_snapshot.clone(),
@@ -919,7 +973,7 @@ pub async fn proxy_handler(
         request_id: request_id.clone(),
         status_code: None,
         start_time,
-        path: req_path.clone(),
+        path: logged_req_path.clone(),
         response_content_type: String::new(),
         first_token_ms: None,
         last_token_ms: None,
@@ -1058,7 +1112,7 @@ pub async fn proxy_handler(
                 state: state.clone(),
                 request_id: request_id.clone(),
                 method: method_str.clone(),
-                path: req_path.clone(),
+                path: logged_req_path.clone(),
                 upstream_url: route_execution.upstream_url.clone(),
                 start_time,
                 status: status.as_u16(),
@@ -1308,7 +1362,7 @@ pub async fn proxy_handler(
         ConsoleEvent::ok(
             &request_id,
             &method_str,
-            &req_path,
+            &logged_req_path,
             status.as_u16(),
             start_time.elapsed().as_millis() as u64,
             &route_execution.upstream_url,
@@ -1326,7 +1380,7 @@ pub async fn proxy_handler(
         ConsoleEvent::upstream_response_error(
             &request_id,
             &method_str,
-            &req_path,
+            &logged_req_path,
             status.as_u16(),
             start_time.elapsed().as_millis() as u64,
             &route_execution.upstream_url,
@@ -1407,6 +1461,7 @@ fn build_route_execution(
     db: &Database,
     req_path: &str,
     route_plan: RoutePlan,
+    inbound_style: Option<InboundAuthStyle>,
     emit: &EmitCtx,
 ) -> Result<RouteExecution, Response<Body>> {
     match route_plan {
@@ -1479,9 +1534,10 @@ fn build_route_execution(
                     emit.reject(&error);
                     error_response(StatusCode::BAD_GATEWAY, &error)
                 })?;
-                let (path, query) = upstream_req_path
+                let sanitized_req_path = strip_query_param(&upstream_req_path, "key");
+                let (path, query) = sanitized_req_path
                     .split_once('?')
-                    .map_or((upstream_req_path.as_str(), None), |(path, query)| {
+                    .map_or((sanitized_req_path.as_str(), None), |(path, query)| {
                         (path, Some(query))
                     });
                 let canonical =
@@ -1568,6 +1624,7 @@ fn build_route_execution(
                 aliases,
                 transparent,
                 gateway,
+                inbound_style,
             })
         }
         RoutePlan::PassThrough => {
@@ -1596,6 +1653,7 @@ fn build_route_execution(
                 aliases: std::collections::BTreeMap::new(),
                 transparent: false,
                 gateway: None,
+                inbound_style,
             })
         }
         RoutePlan::RejectMissingAuth => {
@@ -2262,6 +2320,7 @@ fn apply_upstream_auth_headers(
 
     if route.auth_scheme == Some(UpstreamAuthScheme::None) {
         headers.remove("x-api-key");
+        headers.remove("x-goog-api-key");
         headers.remove("authorization");
         return Ok(());
     }
@@ -2272,11 +2331,13 @@ fn apply_upstream_auth_headers(
             HeaderValue::from_str(&bearer).map_err(|_| "API key contains invalid characters")?;
         headers.insert("authorization", value);
         headers.remove("x-api-key");
+        headers.remove("x-goog-api-key");
     } else {
         let value = HeaderValue::from_str(real_api_key)
             .map_err(|_| "API key contains invalid characters")?;
         headers.insert("x-api-key", value);
         headers.remove("authorization");
+        headers.remove("x-goog-api-key");
     }
 
     Ok(())
@@ -3415,12 +3476,13 @@ fn build_upstream_ws_request(
     let mut forwarded_headers = if let (Some(provider), Some(connection)) =
         (route.provider.as_ref(), route.gateway.as_ref())
     {
-        gateway_connection::build_headers(
+        gateway_connection::build_headers_with_style(
             Some(incoming_headers),
             provider,
             connection,
             GatewayTraffic::Forward,
             None,
+            route.inbound_style,
         )
         .map_err(|error| error)?
     } else {
@@ -3889,6 +3951,7 @@ mod tests {
             aliases: std::collections::BTreeMap::new(),
             transparent: false,
             gateway: None,
+            inbound_style: None,
         };
         assert!(!super::responses_rectifier_enabled(&route));
 
@@ -4194,6 +4257,7 @@ mod tests {
             aliases: Default::default(),
             transparent: false,
             gateway: None,
+            inbound_style: None,
         }
     }
 
@@ -4305,6 +4369,7 @@ mod tests {
                 usage_headers: None,
                 model_mapping: None,
                 client_configs: None,
+                ..Default::default()
             })
             .unwrap();
         let mut claude_key = grok_key.clone();
@@ -4601,6 +4666,7 @@ mod tests {
                 usage_headers: None,
                 model_mapping: None,
                 client_configs: None,
+                ..Default::default()
             })
             .unwrap();
         let db = std::sync::Arc::new(std::sync::Mutex::new(raw_db));
@@ -4867,6 +4933,7 @@ mod tests {
                 usage_headers: None,
                 model_mapping: None,
                 client_configs: None,
+                ..Default::default()
             })
             .unwrap();
         let provider_id = provider.id.clone();

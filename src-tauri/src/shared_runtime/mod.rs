@@ -45,10 +45,13 @@ pub use query_schemes::{
     SCHEME_COMMAND_CODE_KEY, SCHEME_CUSTOM, SCHEME_DEEPSEEK_ACCOUNT, SCHEME_NEWAPI_ACCOUNT,
     SCHEME_NEWAPI_KEY, SCHEME_OPENCODE_GO_KEY, SCOPE_ACCOUNT, SCOPE_KEY,
 };
-pub use route_plan::{classify_request_auth, decide_route_plan, RequestAuth, RoutePlan};
+pub use route_plan::{
+    classify_request_auth, classify_request_auth_with_style, decide_route_plan, RequestAuth,
+    RoutePlan,
+};
 pub use session_token::{
-    extract_session_token, is_session_token, new_session_token, CODEX_SESSION_TOKEN_SETTING_KEY,
-    SESSION_TOKEN_PREFIX,
+    extract_session_token, extract_session_token_with_style, is_session_token, new_session_token,
+    strip_query_param, InboundAuthStyle, CODEX_SESSION_TOKEN_SETTING_KEY, SESSION_TOKEN_PREFIX,
 };
 pub use upstream_routing::{infer_upstream_family_from_path, UpstreamFamily};
 

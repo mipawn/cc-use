@@ -294,6 +294,12 @@ describe('renderer api contract', () => {
     }
     await api.provider.getModelCatalog('provider-1')
     await api.provider.saveModelCatalog('provider-1', models, 3)
+    await api.provider.saveModelCatalogQueryConfig('provider-1', {
+      apiKeyId: 'key-1',
+      baseUrl: null,
+      authScheme: 'x-goog-api-key',
+      userAgent: 'Query/1',
+    })
     await api.provider.queryModels(input)
     expect(invokeMock).toHaveBeenNthCalledWith(1, 'provider_model_catalog_get', {
       providerId: 'provider-1',
@@ -303,16 +309,25 @@ describe('renderer api contract', () => {
       models,
       revision: 3,
     })
-    expect(invokeMock).toHaveBeenNthCalledWith(3, 'provider_model_catalog_query', { input })
+    expect(invokeMock).toHaveBeenNthCalledWith(3, 'provider_model_catalog_query_config_save', {
+      providerId: 'provider-1',
+      queryConfig: {
+        apiKeyId: 'key-1',
+        baseUrl: null,
+        authScheme: 'x-goog-api-key',
+        userAgent: 'Query/1',
+      },
+    })
+    expect(invokeMock).toHaveBeenNthCalledWith(4, 'provider_model_catalog_query', { input })
 
     const devQueryInput = { providerId: 'provider-1', supportsImage: true }
     const enrichInput = { providerId: 'provider-1', models }
     await api.provider.queryModelsDev(devQueryInput)
     await api.provider.enrichModels(enrichInput)
     await api.provider.saveModelsDevProvider('provider-1', 'deepseek')
-    expect(invokeMock).toHaveBeenNthCalledWith(4, 'models_dev_query', { input: devQueryInput })
-    expect(invokeMock).toHaveBeenNthCalledWith(5, 'models_dev_enrich', { input: enrichInput })
-    expect(invokeMock).toHaveBeenNthCalledWith(6, 'models_dev_provider_preference_save', {
+    expect(invokeMock).toHaveBeenNthCalledWith(5, 'models_dev_query', { input: devQueryInput })
+    expect(invokeMock).toHaveBeenNthCalledWith(6, 'models_dev_enrich', { input: enrichInput })
+    expect(invokeMock).toHaveBeenNthCalledWith(7, 'models_dev_provider_preference_save', {
       providerId: 'provider-1',
       modelsDevProviderId: 'deepseek',
     })

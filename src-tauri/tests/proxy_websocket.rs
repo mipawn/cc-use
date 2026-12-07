@@ -97,6 +97,7 @@ fn setup_proxy(
             usage_headers: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
     let session_token = format!("session-{}", nanoid::nanoid!(16));
@@ -356,6 +357,7 @@ fn setup_gateway_proxy(upstream_port: u16) -> (Arc<cc_use_lib::proxy::ProxyState
             usage_headers: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
     let gateway = cc_use_lib::commands::gateways::gateway_create_inner(

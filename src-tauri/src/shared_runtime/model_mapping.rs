@@ -89,15 +89,8 @@ pub fn upstream_mapping(mapping: &str, kind: &str) -> Option<String> {
 
 pub const ONE_M_CONTEXT_THRESHOLD: u64 = 1_000_000;
 
-pub const VALID_REASONING_EFFORTS: [&str; 7] = [
-    "none",
-    "minimal",
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-    "max",
-];
+pub const VALID_REASONING_EFFORTS: [&str; 7] =
+    ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// Normalize reasoning efforts to canonical lowercase values, preserving order and deduplicating.
 pub fn normalize_reasoning_efforts(efforts: Option<Vec<String>>) -> Option<Vec<String>> {
@@ -111,6 +104,62 @@ pub fn normalize_reasoning_efforts(efforts: Option<Vec<String>>) -> Option<Vec<S
         })
         .collect();
     (!normalized.is_empty()).then_some(normalized)
+}
+
+pub const VALID_MODEL_PROTOCOLS: [&str; 4] = [
+    "openai-responses",
+    "openai-completions",
+    "anthropic-messages",
+    "google-generative-ai",
+];
+
+pub fn normalize_model_protocol(api: Option<String>) -> Option<String> {
+    let raw = api?.trim().to_ascii_lowercase();
+    VALID_MODEL_PROTOCOLS.contains(&raw.as_str()).then_some(raw)
+}
+
+const ENDPOINT_TYPE_PRIORITY: [&str; 4] = ["openai-response", "anthropic", "openai", "gemini"];
+
+fn endpoint_type_to_protocol(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "openai-response" | "openai-responses" => Some("openai-responses"),
+        "openai" | "openai-completions" => Some("openai-completions"),
+        "anthropic" | "anthropic-messages" => Some("anthropic-messages"),
+        "gemini" | "google-generative-ai" => Some("google-generative-ai"),
+        _ => None,
+    }
+}
+
+fn protocol_to_endpoint_type(api: &str) -> Option<&'static str> {
+    match api.trim().to_ascii_lowercase().as_str() {
+        "openai-responses" => Some("openai-response"),
+        "openai-completions" => Some("openai"),
+        "anthropic-messages" => Some("anthropic"),
+        "google-generative-ai" => Some("gemini"),
+        _ => None,
+    }
+}
+
+fn extract_supported_endpoint_protocol(entry: &Value) -> Option<String> {
+    let types = entry["supported_endpoint_types"]
+        .as_array()
+        .or_else(|| entry["supportedEndpoints"].as_array())?;
+    for preferred in ENDPOINT_TYPE_PRIORITY {
+        if types
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|item| item.trim().eq_ignore_ascii_case(preferred))
+        {
+            if let Some(mapped) = endpoint_type_to_protocol(preferred) {
+                return Some(mapped.to_string());
+            }
+        }
+    }
+    types
+        .iter()
+        .filter_map(Value::as_str)
+        .find_map(endpoint_type_to_protocol)
+        .map(str::to_string)
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
@@ -129,6 +178,8 @@ pub struct ClientModel {
     pub supports_reasoning: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_efforts: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -149,6 +200,8 @@ struct RawClientModel {
     supports_reasoning: Option<bool>,
     #[serde(default)]
     reasoning_efforts: Option<Vec<String>>,
+    #[serde(default)]
+    api: Option<String>,
 }
 
 impl From<RawClientModel> for ClientModel {
@@ -173,6 +226,7 @@ impl From<RawClientModel> for ClientModel {
             supports_image: raw.supports_image,
             supports_reasoning,
             reasoning_efforts,
+            api: normalize_model_protocol(raw.api),
         }
     }
 }
@@ -197,6 +251,7 @@ pub struct ExtractedModelMetadata {
     pub supports_image: Option<bool>,
     pub supports_reasoning: Option<bool>,
     pub reasoning_efforts: Option<Vec<String>>,
+    pub api: Option<String>,
 }
 
 fn positive_u64(value: &Value) -> Option<u64> {
@@ -293,9 +348,7 @@ pub fn extract_model_capacities(entry: &Value) -> (Option<u64>, Option<u64>) {
     ]
     .into_iter()
     .find_map(positive_u64)
-    .or_else(|| {
-        (entry["supports1m"].as_bool() == Some(true)).then_some(ONE_M_CONTEXT_THRESHOLD)
-    });
+    .or_else(|| (entry["supports1m"].as_bool() == Some(true)).then_some(ONE_M_CONTEXT_THRESHOLD));
 
     let max_output_tokens = [
         &entry["maxOutputTokens"],
@@ -346,12 +399,16 @@ pub fn extract_model_metadata(entry: &Value) -> ExtractedModelMetadata {
     .find_map(Value::as_bool)
     .or_else(|| (reasoning_efforts.is_some() || has_reasoning_options).then_some(true));
 
+    let api = normalize_model_protocol(entry["api"].as_str().map(str::to_string))
+        .or_else(|| extract_supported_endpoint_protocol(entry));
+
     ExtractedModelMetadata {
         context_window,
         max_output_tokens,
         supports_image,
         supports_reasoning,
         reasoning_efforts,
+        api,
     }
 }
 
@@ -430,6 +487,12 @@ pub fn attach_model_metadata(item: &mut Value, model: &ClientModel) {
                 "reasoning_options".into(),
                 json!([{ "type": "effort", "values": efforts }]),
             );
+        }
+    }
+    if let Some(api) = normalize_model_protocol(model.api.clone()) {
+        obj.insert("api".into(), json!(api));
+        if let Some(endpoint_type) = protocol_to_endpoint_type(&api) {
+            obj.insert("supported_endpoint_types".into(), json!([endpoint_type]));
         }
     }
 }
@@ -580,6 +643,7 @@ pub fn client_models(mapping: Option<&str>, kind: &str) -> Vec<ClientModel> {
                 supports_image: meta.supports_image,
                 supports_reasoning: meta.supports_reasoning,
                 reasoning_efforts: meta.reasoning_efforts,
+                api: meta.api,
             })
         })
         .collect()
@@ -733,6 +797,7 @@ pub fn effective_catalog_from_saved_models(
                 supports_image: model.supports_image,
                 supports_reasoning,
                 reasoning_efforts,
+                api: normalize_model_protocol(model.api.clone()),
             })
         })
         .collect();
@@ -1022,8 +1087,7 @@ mod tests {
         assert!(serialized.get("supports1m").is_none());
         assert_eq!(serialized["contextWindow"], ONE_M_CONTEXT_THRESHOLD);
 
-        let with_explicit_ctx =
-            r#"{"id":"gemini-pro","displayName":"Gemini","supports1m":true,"contextWindow":1048576}"#;
+        let with_explicit_ctx = r#"{"id":"gemini-pro","displayName":"Gemini","supports1m":true,"contextWindow":1048576}"#;
         let model2: ClientModel = serde_json::from_str(with_explicit_ctx).unwrap();
         assert_eq!(model2.context_window, Some(1_048_576));
     }
@@ -1075,6 +1139,7 @@ mod tests {
             supports_image: Some(true),
             supports_reasoning: Some(true),
             reasoning_efforts: Some(vec!["low".into(), "high".into(), "max".into()]),
+            api: Some("anthropic-messages".into()),
         };
         let mut item = json!({ "id": "claude-opus-4-6" });
         attach_model_metadata(&mut item, &model);
@@ -1082,6 +1147,8 @@ mod tests {
         assert_eq!(item["max_output_tokens"], 128_000);
         assert_eq!(item["input_modalities"], json!(["text", "image"]));
         assert_eq!(item["reasoning"], true);
+        assert_eq!(item["api"], "anthropic-messages");
+        assert_eq!(item["supported_endpoint_types"], json!(["anthropic"]));
         assert_eq!(
             item["supported_reasoning_levels"],
             json!([
@@ -1090,5 +1157,22 @@ mod tests {
                 { "effort": "max", "description": "max reasoning effort" }
             ])
         );
+    }
+
+    #[test]
+    fn extract_model_metadata_maps_supported_endpoint_types_when_api_missing() {
+        let newapi_entry = json!({
+            "id": "claude-sonnet-4-6",
+            "supported_endpoint_types": ["openai", "anthropic"]
+        });
+        let meta = extract_model_metadata(&newapi_entry);
+        assert_eq!(meta.api.as_deref(), Some("anthropic-messages"));
+
+        let gemini_entry = json!({
+            "id": "gemini-2.5-pro",
+            "supportedEndpoints": ["gemini"]
+        });
+        let meta2 = extract_model_metadata(&gemini_entry);
+        assert_eq!(meta2.api.as_deref(), Some("google-generative-ai"));
     }
 }

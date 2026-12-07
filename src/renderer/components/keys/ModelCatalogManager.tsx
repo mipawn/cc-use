@@ -1,7 +1,8 @@
 import { useCallback, useMemo, useState } from 'react'
-import { Button, Checkbox, Input, Select, Tooltip, Typography } from 'antd'
-import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
+import { Button, Checkbox, Input, Select, Tag, Tooltip, Typography } from 'antd'
+import { CheckOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
+import type { ModelApiProtocol } from '@shared/types'
 import {
   formatTokenCount,
   normalizeEfforts,
@@ -20,6 +21,13 @@ const EFFORT_OPTION_ITEMS = REASONING_EFFORT_OPTIONS.map((effort) => ({
   value: effort,
   label: effort,
 }))
+
+const MODEL_API_PROTOCOLS: ModelApiProtocol[] = [
+  'openai-responses',
+  'openai-completions',
+  'anthropic-messages',
+  'google-generative-ai',
+]
 
 const unique = (models: ClientModel[]) => [
   ...new Map(models.map((model) => [model.id, model])).values(),
@@ -65,6 +73,7 @@ const mergeEffectiveModel = (
         : reasoningEfforts
           ? true
           : undefined
+  const api = configured?.api ?? supplied?.api ?? undefined
   return {
     id: trimmedId,
     displayName: base.displayName.trim() || trimmedId,
@@ -73,6 +82,7 @@ const mergeEffectiveModel = (
     ...(supportsImage !== undefined ? { supportsImage } : {}),
     ...(supportsReasoning !== undefined ? { supportsReasoning } : {}),
     ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+    ...(api ? { api } : {}),
   }
 }
 
@@ -119,6 +129,7 @@ export default function ModelCatalogManager({
   const [renaming, setRenaming] = useState<string>()
   const [search, setSearch] = useState(initialDraft?.search ?? '')
   const [selectedOnly, setSelectedOnly] = useState(initialDraft?.selectedOnly ?? false)
+  const [onlyNew, setOnlyNew] = useState(false)
   const [error, setError] = useState('')
 
   const base = catalog?.models ?? EMPTY_MODELS
@@ -138,7 +149,13 @@ export default function ModelCatalogManager({
     // Keep selection independently of strategy. Provider mode ignores it at runtime,
     // but a later explicit switch must not destroy the user's selection draft.
     const next = models.map((entry) =>
-      mergeEffectiveModel(entry, suppliedById.get(entry.id.trim()), entry),
+      providerManagement
+        ? {
+            ...entry,
+            id: entry.id.trim(),
+            displayName: entry.displayName.trim() || entry.id.trim(),
+          }
+        : mergeEffectiveModel(entry, suppliedById.get(entry.id.trim()), entry),
     )
     if (!providerManagement && strategy === 'custom' && !next.length) {
       setError(t('keys.clientModelsRequired'))
@@ -169,13 +186,31 @@ export default function ModelCatalogManager({
     confirmText: t(providerManagement ? 'keys.catalogSave' : 'keys.applyModelDraft'),
   })
 
-  const visible = rows.filter(
-    (model) =>
-      (!selectedOnly || ids.has(model.id)) &&
-      `${model.id} ${model.displayName} ${models.find((entry) => entry.id === model.id)?.displayName ?? ''}`
-        .toLowerCase()
-        .includes(search.trim().toLowerCase()),
+  const modelApiOptions = useMemo(
+    () =>
+      MODEL_API_PROTOCOLS.map((protocol) => ({
+        value: protocol,
+        label: t(`keys.modelApiOptions.${protocol}`),
+      })),
+    [t],
   )
+
+  const newFetchedModels = useMemo(
+    () => base.filter((model) => !ids.has(model.id)),
+    [base, ids],
+  )
+
+  const matchesSearch = (model: ClientModel) =>
+    `${model.id} ${model.displayName} ${models.find((entry) => entry.id === model.id)?.displayName ?? ''}`
+      .toLowerCase()
+      .includes(search.trim().toLowerCase())
+
+  const visible = rows.filter(
+    (model) => (!selectedOnly || ids.has(model.id)) && matchesSearch(model),
+  )
+
+  const savedVisible = models.filter(matchesSearch)
+  const fetchedVisible = base.filter((model) => (!onlyNew || !ids.has(model.id)) && matchesSearch(model))
 
   const addManual = () => {
     if (disabled) return
@@ -218,6 +253,119 @@ export default function ModelCatalogManager({
     }
   }
 
+  const renderInlineEditor = (
+    model: ClientModel,
+    configured: ClientModel | undefined,
+    effective: ClientModel,
+  ) => (
+    <div className={styles.inlineEditFields}>
+      <Input
+        size='small'
+        autoFocus
+        disabled={disabled}
+        value={configured?.displayName ?? model.displayName}
+        placeholder={t('keys.clientModelNamePlaceholder')}
+        aria-label={`${model.id} ${t('keys.clientModelName')}`}
+        onChange={(event) => replaceOne({ ...(configured ?? model), displayName: event.target.value })}
+        onPressEnter={() => setRenaming(undefined)}
+      />
+      <div className={styles.capacityInputs}>
+        <Input
+          size='small'
+          disabled={disabled}
+          value={
+            configured?.contextWindow !== undefined
+              ? String(configured.contextWindow)
+              : effective.contextWindow !== undefined
+                ? String(effective.contextWindow)
+                : ''
+          }
+          placeholder={t('keys.contextWindowPlaceholder')}
+          aria-label={`${model.id} ${t('keys.contextWindow')}`}
+          onChange={(event) =>
+            replaceOne({
+              ...(configured ?? model),
+              contextWindow: parseOptionalTokens(event.target.value),
+            })
+          }
+          onPressEnter={() => setRenaming(undefined)}
+        />
+        <Input
+          size='small'
+          disabled={disabled}
+          value={
+            configured?.maxOutputTokens !== undefined
+              ? String(configured.maxOutputTokens)
+              : effective.maxOutputTokens !== undefined
+                ? String(effective.maxOutputTokens)
+                : ''
+          }
+          placeholder={t('keys.maxOutputTokensPlaceholder')}
+          aria-label={`${model.id} ${t('keys.maxOutputTokens')}`}
+          onChange={(event) =>
+            replaceOne({
+              ...(configured ?? model),
+              maxOutputTokens: parseOptionalTokens(event.target.value),
+            })
+          }
+          onPressEnter={() => setRenaming(undefined)}
+        />
+        <Checkbox
+          checked={effective.supportsImage === true}
+          indeterminate={effective.supportsImage === undefined}
+          disabled={disabled}
+          aria-label={`${model.id} ${t('keys.supportsImage')}`}
+          onChange={(event) =>
+            replaceOne({
+              ...(configured ?? model),
+              supportsImage: event.target.checked,
+            })
+          }
+        >
+          {t('keys.supportsImageShort')}
+        </Checkbox>
+        <Select
+          mode='multiple'
+          size='small'
+          allowClear
+          disabled={disabled}
+          className={styles.effortSelect}
+          value={effective.reasoningEfforts ?? []}
+          placeholder={t('keys.reasoningEffortsPlaceholder')}
+          aria-label={`${model.id} ${t('keys.reasoningEfforts')}`}
+          options={EFFORT_OPTION_ITEMS}
+          onChange={(nextEfforts) => {
+            const cleaned = normalizeEfforts(nextEfforts)
+            replaceOne({
+              ...(configured ?? model),
+              reasoningEfforts: cleaned,
+              supportsReasoning: cleaned ? true : false,
+            })
+          }}
+        />
+        <Select
+          size='small'
+          allowClear
+          disabled={disabled}
+          className={styles.effortSelect}
+          value={effective.api ?? undefined}
+          placeholder={t('keys.modelApi')}
+          aria-label={`${model.id} ${t('keys.modelApi')}`}
+          options={modelApiOptions}
+          onChange={(nextApi: ModelApiProtocol | undefined) => {
+            replaceOne({
+              ...(configured ?? model),
+              api: nextApi ?? undefined,
+            })
+          }}
+        />
+        <Button size='small' type='link' onClick={() => setRenaming(undefined)}>
+          {t('common.confirm')}
+        </Button>
+      </div>
+    </div>
+  )
+
   return (
     <div className={styles.manager}>
       {!providerManagement && (
@@ -233,13 +381,15 @@ export default function ModelCatalogManager({
           aria-label={t('keys.searchModels')}
           onChange={(event) => setSearch(event.target.value)}
         />
-        <Checkbox
-          checked={selectedOnly}
-          aria-label={t('keys.selectedOnly')}
-          onChange={(event) => setSelectedOnly(event.target.checked)}
-        >
-          {t('keys.selectedOnly')}
-        </Checkbox>
+        {!providerManagement && (
+          <Checkbox
+            checked={selectedOnly}
+            aria-label={t('keys.selectedOnly')}
+            onChange={(event) => setSelectedOnly(event.target.checked)}
+          >
+            {t('keys.selectedOnly')}
+          </Checkbox>
+        )}
         <Button
           size='small'
           icon={<PlusOutlined />}
@@ -249,32 +399,34 @@ export default function ModelCatalogManager({
           {t('keys.manualAddModel')}
         </Button>
       </div>
-      <div className={styles.catalogStatus}>
-        <Text type='secondary'>{t('keys.selectedModelCount', { count: models.length })}</Text>
-        <Button
-          type='text'
-          size='small'
-          disabled={disabled}
-          onClick={() => {
-            setModels((previous) => unique([...previous, ...visible]))
-            setError('')
-          }}
-        >
-          {t('keys.selectAllModels')}
-        </Button>
-        <Button
-          type='text'
-          size='small'
-          disabled={disabled}
-          onClick={() => {
-            const visibleIds = new Set(visible.map((model) => model.id))
-            setModels((previous) => previous.filter((model) => !visibleIds.has(model.id)))
-            setError('')
-          }}
-        >
-          {t('keys.clearModels')}
-        </Button>
-      </div>
+      {!providerManagement && (
+        <div className={styles.catalogStatus}>
+          <Text type='secondary'>{t('keys.selectedModelCount', { count: models.length })}</Text>
+          <Button
+            type='text'
+            size='small'
+            disabled={disabled}
+            onClick={() => {
+              setModels((previous) => unique([...previous, ...visible]))
+              setError('')
+            }}
+          >
+            {t('keys.selectAllModels')}
+          </Button>
+          <Button
+            type='text'
+            size='small'
+            disabled={disabled}
+            onClick={() => {
+              const visibleIds = new Set(visible.map((model) => model.id))
+              setModels((previous) => previous.filter((model) => !visibleIds.has(model.id)))
+              setError('')
+            }}
+          >
+            {t('keys.clearModels')}
+          </Button>
+        </div>
+      )}
       {manual !== null && (
         <div className={styles.manualModelEntry}>
           <Input
@@ -308,208 +460,303 @@ export default function ModelCatalogManager({
           </Button>
         </div>
       )}
-      <div className={styles.catalogList}>
-        {visible.map((model) => {
-          const configured = models.find((entry) => entry.id === model.id)
-          const supplied = suppliedById.get(model.id)
-          const effective = mergeEffectiveModel(configured, supplied, model)
-          const effectiveContext = effective.contextWindow
-          const effectiveOutput = effective.maxOutputTokens
-          const effectiveImage = effective.supportsImage
-          const effectiveEfforts = effective.reasoningEfforts
-          const effectiveReasoning = effective.supportsReasoning
-          const capacityLabel =
-            effectiveContext || effectiveOutput
-              ? [
-                  effectiveContext ? formatTokenCount(effectiveContext) : '—',
-                  effectiveOutput ? formatTokenCount(effectiveOutput) : '—',
-                ].join(' / ')
-              : null
-          const reasoningBadge = effectiveEfforts?.length
-            ? `${t('keys.supportsReasoningShort')} · ${effectiveEfforts[0]}~${effectiveEfforts[effectiveEfforts.length - 1]}`
-            : effectiveReasoning === true
-              ? t('keys.supportsReasoningShort')
-              : null
-          const checked = Boolean(configured)
-          return (
-            <div className={styles.catalogRow} key={model.id} data-model-row={model.id}>
-              <Checkbox
-                checked={checked}
+      {providerManagement ? (
+        <>
+          <div className={styles.catalogStatus}>
+            <Text strong>{t('keys.savedModelsSection', { count: models.length })}</Text>
+            {models.length > 0 && (
+              <Button
+                type='text'
+                size='small'
                 disabled={disabled}
-                aria-label={model.id}
-                onChange={(event) => {
+                onClick={() => {
+                  const visibleIds = new Set(savedVisible.map((model) => model.id))
+                  setModels((previous) => previous.filter((model) => !visibleIds.has(model.id)))
                   setError('')
-                  if (event.target.checked) setOne(configured ?? model)
-                  else removeOne(model.id)
                 }}
-              />
-              <div className={styles.modelIdentity}>
-                <code>{model.id}</code>
-                {renaming === model.id ? (
-                  <div className={styles.inlineEditFields}>
-                    <Input
-                      size='small'
-                      autoFocus
-                      disabled={disabled}
-                      value={configured?.displayName ?? model.displayName}
-                      placeholder={t('keys.clientModelNamePlaceholder')}
-                      aria-label={`${model.id} ${t('keys.clientModelName')}`}
-                      onChange={(event) =>
-                        replaceOne({ ...(configured ?? model), displayName: event.target.value })
-                      }
-                      onPressEnter={() => setRenaming(undefined)}
-                    />
-                    <div className={styles.capacityInputs}>
-                      <Input
-                        size='small'
-                        disabled={disabled}
-                        value={
-                          configured?.contextWindow !== undefined
-                            ? String(configured.contextWindow)
-                            : effectiveContext !== undefined
-                              ? String(effectiveContext)
-                              : ''
-                        }
-                        placeholder={t('keys.contextWindowPlaceholder')}
-                        aria-label={`${model.id} ${t('keys.contextWindow')}`}
-                        onChange={(event) =>
-                          replaceOne({
-                            ...(configured ?? model),
-                            contextWindow: parseOptionalTokens(event.target.value),
-                          })
-                        }
-                        onPressEnter={() => setRenaming(undefined)}
-                      />
-                      <Input
-                        size='small'
-                        disabled={disabled}
-                        value={
-                          configured?.maxOutputTokens !== undefined
-                            ? String(configured.maxOutputTokens)
-                            : effectiveOutput !== undefined
-                              ? String(effectiveOutput)
-                              : ''
-                        }
-                        placeholder={t('keys.maxOutputTokensPlaceholder')}
-                        aria-label={`${model.id} ${t('keys.maxOutputTokens')}`}
-                        onChange={(event) =>
-                          replaceOne({
-                            ...(configured ?? model),
-                            maxOutputTokens: parseOptionalTokens(event.target.value),
-                          })
-                        }
-                        onPressEnter={() => setRenaming(undefined)}
-                      />
-                      <Checkbox
-                        checked={effectiveImage === true}
-                        indeterminate={effectiveImage === undefined}
-                        disabled={disabled}
-                        aria-label={`${model.id} ${t('keys.supportsImage')}`}
-                        onChange={(event) =>
-                          replaceOne({
-                            ...(configured ?? model),
-                            supportsImage: event.target.checked,
-                          })
-                        }
-                      >
-                        {t('keys.supportsImageShort')}
-                      </Checkbox>
-                      <Select
-                        mode='multiple'
-                        size='small'
-                        allowClear
-                        disabled={disabled}
-                        className={styles.effortSelect}
-                        value={effectiveEfforts ?? []}
-                        placeholder={t('keys.reasoningEffortsPlaceholder')}
-                        aria-label={`${model.id} ${t('keys.reasoningEfforts')}`}
-                        options={EFFORT_OPTION_ITEMS}
-                        onChange={(nextEfforts) => {
-                          const cleaned = normalizeEfforts(nextEfforts)
-                          replaceOne({
-                            ...(configured ?? model),
-                            reasoningEfforts: cleaned,
-                            supportsReasoning: cleaned ? true : false,
-                          })
-                        }}
-                      />
-                      <Button size='small' type='link' onClick={() => setRenaming(undefined)}>
-                        {t('common.confirm')}
-                      </Button>
-                    </div>
+              >
+                {t('keys.clearModels')}
+              </Button>
+            )}
+          </div>
+          <div className={styles.catalogList} aria-label={t('keys.savedModelsSection', { count: models.length })}>
+            {savedVisible.map((model) => {
+              const supplied = suppliedById.get(model.id)
+              const effective = mergeEffectiveModel(model, supplied, model)
+              const capacityLabel =
+                effective.contextWindow || effective.maxOutputTokens
+                  ? [
+                      effective.contextWindow ? formatTokenCount(effective.contextWindow) : '—',
+                      effective.maxOutputTokens ? formatTokenCount(effective.maxOutputTokens) : '—',
+                    ].join(' / ')
+                  : null
+              const reasoningBadge = effective.reasoningEfforts?.length
+                ? `${t('keys.supportsReasoningShort')} · ${effective.reasoningEfforts[0]}~${effective.reasoningEfforts[effective.reasoningEfforts.length - 1]}`
+                : effective.supportsReasoning === true
+                  ? t('keys.supportsReasoningShort')
+                  : null
+              return (
+                <div className={styles.catalogRow} key={model.id} data-model-row={model.id}>
+                  <div className={styles.modelIdentity}>
+                    <code>{model.id}</code>
+                    {renaming === model.id ? (
+                      renderInlineEditor(model, model, effective)
+                    ) : (
+                      <Text type='secondary'>{model.displayName}</Text>
+                    )}
                   </div>
-                ) : (
-                  <Text type='secondary'>{configured?.displayName || model.displayName}</Text>
+                  {effective.api && <Tag>{effective.api}</Tag>}
+                  {capacityLabel && (
+                    <Tooltip
+                      title={t('keys.modelCapacityHint', {
+                        context: effective.contextWindow
+                          ? effective.contextWindow.toLocaleString()
+                          : '—',
+                        output: effective.maxOutputTokens
+                          ? effective.maxOutputTokens.toLocaleString()
+                          : '—',
+                      })}
+                    >
+                      <span className={styles.capacityBadge}>{capacityLabel}</span>
+                    </Tooltip>
+                  )}
+                  {effective.supportsImage === true && (
+                    <Tooltip title={t('keys.supportsImageHint')}>
+                      <span className={styles.capabilityBadge}>{t('keys.supportsImageShort')}</span>
+                    </Tooltip>
+                  )}
+                  {reasoningBadge && (
+                    <Tooltip
+                      title={
+                        effective.reasoningEfforts?.length
+                          ? t('keys.supportsReasoningHint', {
+                              efforts: effective.reasoningEfforts.join(' / '),
+                            })
+                          : t('keys.supportsReasoningBasicHint')
+                      }
+                    >
+                      <span className={styles.capabilityBadge}>{reasoningBadge}</span>
+                    </Tooltip>
+                  )}
+                  <Tooltip title={t('keys.renameModel')}>
+                    <Button
+                      type='text'
+                      size='small'
+                      icon={<EditOutlined />}
+                      disabled={disabled}
+                      aria-label={`${model.id} ${t('keys.renameModel')}`}
+                      onClick={() => setRenaming(renaming === model.id ? undefined : model.id)}
+                    />
+                  </Tooltip>
+                  <Button
+                    type='text'
+                    size='small'
+                    danger
+                    disabled={disabled}
+                    icon={<DeleteOutlined />}
+                    aria-label={`${model.id} ${t('common.delete')}`}
+                    onClick={() => {
+                      setError('')
+                      removeOne(model.id)
+                    }}
+                  />
+                </div>
+              )
+            })}
+            {!savedVisible.length && (
+              <Text type='secondary' className={styles.empty}>
+                {t('keys.noMatchingModels')}
+              </Text>
+            )}
+          </div>
+
+          {base.length > 0 && (
+            <>
+              <div className={styles.catalogStatus} style={{ marginTop: 12 }}>
+                <div>
+                  <Text strong>{t('keys.fetchedModelsSection', { count: base.length })}</Text>
+                  <Text type='secondary' style={{ display: 'block', fontSize: 12 }}>
+                    {t('keys.fetchedModelsHint')}
+                  </Text>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <Checkbox
+                    checked={onlyNew}
+                    aria-label={t('keys.onlyNewModels')}
+                    onChange={(event) => setOnlyNew(event.target.checked)}
+                  >
+                    {t('keys.onlyNewModels')}
+                  </Checkbox>
+                  {newFetchedModels.length > 0 && (
+                    <Button
+                      size='small'
+                      icon={<PlusOutlined />}
+                      disabled={disabled}
+                      onClick={() => {
+                        setModels((previous) => unique([...previous, ...newFetchedModels]))
+                        setError('')
+                      }}
+                    >
+                      {t('keys.addAllNewModels', { count: newFetchedModels.length })}
+                    </Button>
+                  )}
+                </div>
+              </div>
+              <div
+                className={styles.catalogList}
+                aria-label={t('keys.fetchedModelsSection', { count: base.length })}
+              >
+                {fetchedVisible.map((model) => {
+                  const alreadyAdded = ids.has(model.id)
+                  return (
+                    <div className={styles.catalogRow} key={model.id} data-fetched-row={model.id}>
+                      <div className={styles.modelIdentity}>
+                        <code>{model.id}</code>
+                        <Text type='secondary'>{model.displayName}</Text>
+                      </div>
+                      {model.api && <Tag>{model.api}</Tag>}
+                      {alreadyAdded ? (
+                        <Tag icon={<CheckOutlined />} color='default'>
+                          {t('keys.alreadyAdded')}
+                        </Tag>
+                      ) : (
+                        <Button
+                          size='small'
+                          icon={<PlusOutlined />}
+                          disabled={disabled}
+                          onClick={() => {
+                            setOne(model)
+                            setError('')
+                          }}
+                        >
+                          {t('keys.addToSaved')}
+                        </Button>
+                      )}
+                    </div>
+                  )
+                })}
+                {!fetchedVisible.length && (
+                  <Text type='secondary' className={styles.empty}>
+                    {t('keys.noMatchingModels')}
+                  </Text>
                 )}
               </div>
-              {capacityLabel && (
-                <Tooltip
-                  title={t('keys.modelCapacityHint', {
-                    context: effectiveContext ? effectiveContext.toLocaleString() : '—',
-                    output: effectiveOutput ? effectiveOutput.toLocaleString() : '—',
-                  })}
-                >
-                  <span className={styles.capacityBadge}>{capacityLabel}</span>
-                </Tooltip>
-              )}
-              {effectiveImage === true && (
-                <Tooltip title={t('keys.supportsImageHint')}>
-                  <span className={styles.capabilityBadge}>{t('keys.supportsImageShort')}</span>
-                </Tooltip>
-              )}
-              {reasoningBadge && (
-                <Tooltip
-                  title={
-                    effectiveEfforts?.length
-                      ? t('keys.supportsReasoningHint', { efforts: effectiveEfforts.join(' / ') })
-                      : t('keys.supportsReasoningBasicHint')
-                  }
-                >
-                  <span className={styles.capabilityBadge}>{reasoningBadge}</span>
-                </Tooltip>
-              )}
-              <span className={styles.cacheBadge}>
-                {t(
-                  configured
-                    ? !catalog || suppliedIds.has(model.id)
-                      ? 'keys.catalogConfiguredShort'
-                      : 'keys.catalogSavedOnly'
-                    : 'keys.catalogCandidateShort',
-                )}
-              </span>
-              <Tooltip title={t('keys.renameModel')}>
-                <Button
-                  type='text'
-                  size='small'
-                  icon={<EditOutlined />}
-                  disabled={disabled || !checked}
-                  aria-label={`${model.id} ${t('keys.renameModel')}`}
-                  onClick={() => setRenaming(renaming === model.id ? undefined : model.id)}
-                />
-              </Tooltip>
-              {configured && (
-                <Button
-                  type='text'
-                  size='small'
-                  danger
+            </>
+          )}
+        </>
+      ) : (
+        <div className={styles.catalogList}>
+          {visible.map((model) => {
+            const configured = models.find((entry) => entry.id === model.id)
+            const supplied = suppliedById.get(model.id)
+            const effective = mergeEffectiveModel(configured, supplied, model)
+            const effectiveContext = effective.contextWindow
+            const effectiveOutput = effective.maxOutputTokens
+            const effectiveImage = effective.supportsImage
+            const effectiveEfforts = effective.reasoningEfforts
+            const effectiveReasoning = effective.supportsReasoning
+            const capacityLabel =
+              effectiveContext || effectiveOutput
+                ? [
+                    effectiveContext ? formatTokenCount(effectiveContext) : '—',
+                    effectiveOutput ? formatTokenCount(effectiveOutput) : '—',
+                  ].join(' / ')
+                : null
+            const reasoningBadge = effectiveEfforts?.length
+              ? `${t('keys.supportsReasoningShort')} · ${effectiveEfforts[0]}~${effectiveEfforts[effectiveEfforts.length - 1]}`
+              : effectiveReasoning === true
+                ? t('keys.supportsReasoningShort')
+                : null
+            const checked = Boolean(configured)
+            return (
+              <div className={styles.catalogRow} key={model.id} data-model-row={model.id}>
+                <Checkbox
+                  checked={checked}
                   disabled={disabled}
-                  icon={<DeleteOutlined />}
-                  aria-label={`${model.id} ${t('common.delete')}`}
-                  onClick={() => {
+                  aria-label={model.id}
+                  onChange={(event) => {
                     setError('')
-                    removeOne(model.id)
+                    if (event.target.checked) setOne(configured ?? model)
+                    else removeOne(model.id)
                   }}
                 />
-              )}
-            </div>
-          )
-        })}
-        {!visible.length && (
-          <Text type='secondary' className={styles.empty}>
-            {t('keys.noMatchingModels')}
-          </Text>
-        )}
-      </div>
+                <div className={styles.modelIdentity}>
+                  <code>{model.id}</code>
+                  {renaming === model.id ? (
+                    renderInlineEditor(model, configured, effective)
+                  ) : (
+                    <Text type='secondary'>{configured?.displayName || model.displayName}</Text>
+                  )}
+                </div>
+                {capacityLabel && (
+                  <Tooltip
+                    title={t('keys.modelCapacityHint', {
+                      context: effectiveContext ? effectiveContext.toLocaleString() : '—',
+                      output: effectiveOutput ? effectiveOutput.toLocaleString() : '—',
+                    })}
+                  >
+                    <span className={styles.capacityBadge}>{capacityLabel}</span>
+                  </Tooltip>
+                )}
+                {effectiveImage === true && (
+                  <Tooltip title={t('keys.supportsImageHint')}>
+                    <span className={styles.capabilityBadge}>{t('keys.supportsImageShort')}</span>
+                  </Tooltip>
+                )}
+                {reasoningBadge && (
+                  <Tooltip
+                    title={
+                      effectiveEfforts?.length
+                        ? t('keys.supportsReasoningHint', { efforts: effectiveEfforts.join(' / ') })
+                        : t('keys.supportsReasoningBasicHint')
+                    }
+                  >
+                    <span className={styles.capabilityBadge}>{reasoningBadge}</span>
+                  </Tooltip>
+                )}
+                <span className={styles.cacheBadge}>
+                  {t(
+                    configured
+                      ? !catalog || suppliedIds.has(model.id)
+                        ? 'keys.catalogConfiguredShort'
+                        : 'keys.catalogSavedOnly'
+                      : 'keys.catalogCandidateShort',
+                  )}
+                </span>
+                <Tooltip title={t('keys.renameModel')}>
+                  <Button
+                    type='text'
+                    size='small'
+                    icon={<EditOutlined />}
+                    disabled={disabled || !checked}
+                    aria-label={`${model.id} ${t('keys.renameModel')}`}
+                    onClick={() => setRenaming(renaming === model.id ? undefined : model.id)}
+                  />
+                </Tooltip>
+                {configured && (
+                  <Button
+                    type='text'
+                    size='small'
+                    danger
+                    disabled={disabled}
+                    icon={<DeleteOutlined />}
+                    aria-label={`${model.id} ${t('common.delete')}`}
+                    onClick={() => {
+                      setError('')
+                      removeOne(model.id)
+                    }}
+                  />
+                )}
+              </div>
+            )
+          })}
+          {!visible.length && (
+            <Text type='secondary' className={styles.empty}>
+              {t('keys.noMatchingModels')}
+            </Text>
+          )}
+        </div>
+      )}
       {error && (
         <Text type='danger' className={styles.inlineNotice}>
           {error}

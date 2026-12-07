@@ -76,6 +76,7 @@ impl ModelCatalogResult {
                     supports_image: meta.supports_image,
                     supports_reasoning: meta.supports_reasoning,
                     reasoning_efforts: meta.reasoning_efforts,
+                    api: meta.api,
                 })
             })
             .collect();
@@ -174,9 +175,16 @@ pub async fn gateway_catalog(
         crate::shared_runtime::gateway_connection::GatewayTraffic::ModelDiscovery,
         Some(DEFAULT_MODEL_LIST_USER_AGENT),
     )?;
+    let discovery_path = if connection.auth_scheme
+        == crate::shared_runtime::gateway_connection::GatewayAuthScheme::XGoogApiKey
+    {
+        "/v1beta/models"
+    } else {
+        "/v1/models"
+    };
     let endpoint = crate::shared_runtime::gateway_connection::join_upstream_path(
         &connection.effective_base_url,
-        "/v1/models",
+        discovery_path,
     )?;
     let pairs = crate::shared_runtime::gateway_connection::header_pairs(&headers);
     let catalog = fetch_catalog_pages(&endpoint, connection.http_proxy.as_deref(), &pairs).await?;
@@ -208,6 +216,7 @@ async fn load_catalog(
                 name.as_str(),
                 "authorization"
                     | "x-api-key"
+                    | "x-goog-api-key"
                     | "user-agent"
                     | "host"
                     | "content-length"
@@ -446,21 +455,20 @@ pub async fn effective_catalog_with_profile(
         (saved, global_cfg, pref)
     };
 
-    let effective_models =
-        if let Some(index) = crate::services::models_dev::cached_index_sync() {
-            let preferred = crate::services::models_dev::resolve_provider_id(
-                &index,
-                provider,
-                saved_models_dev_pref.as_deref(),
-            );
-            crate::services::models_dev::enrich_client_models(
-                saved_catalog.models,
-                &index,
-                preferred.as_deref(),
-            )
-        } else {
-            saved_catalog.models
-        };
+    let effective_models = if let Some(index) = crate::services::models_dev::cached_index_sync() {
+        let preferred = crate::services::models_dev::resolve_provider_id(
+            &index,
+            provider,
+            saved_models_dev_pref.as_deref(),
+        );
+        crate::services::models_dev::enrich_client_models(
+            saved_catalog.models,
+            &index,
+            preferred.as_deref(),
+        )
+    } else {
+        saved_catalog.models
+    };
 
     let excluded_tiers = if model_mapping::client_key(kind) == "claude_code" {
         claude_code_tier_model_ids(global_claude_config.as_ref(), target_key.config.as_ref())
@@ -534,7 +542,12 @@ pub(crate) async fn fetch_provider_model_catalog(
     {
         if !matches!(
             name.to_ascii_lowercase().as_str(),
-            "authorization" | "x-api-key" | "user-agent" | "host" | "content-length"
+            "authorization"
+                | "x-api-key"
+                | "x-goog-api-key"
+                | "user-agent"
+                | "host"
+                | "content-length"
         ) {
             extra_headers
                 .entry(name.to_ascii_lowercase())
@@ -634,6 +647,42 @@ async fn fetch_catalog_pages(
         }
         let body: Value = serde_json::from_slice(&bytes)
             .map_err(|error| format!("Failed to parse model catalog: {error}"))?;
+        let is_gemini_response = (endpoint.contains("/v1beta")
+            || endpoint.contains("/v1alpha")
+            || headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("x-goog-api-key")))
+            && body.get("data").and_then(|v| v.as_array()).is_none()
+            && body.get("models").and_then(|v| v.as_array()).is_some();
+        if is_gemini_response {
+            let gem_models = body["models"].as_array().expect("checked above");
+            if entries.len().saturating_add(gem_models.len()) > MAX_CATALOG_MODELS {
+                return Err("供应商模型目录超出模型数量限制".into());
+            }
+            for model in gem_models {
+                let raw_name = model["name"].as_str().unwrap_or("");
+                let id = raw_name.strip_prefix("models/").unwrap_or(raw_name).trim();
+                if id.is_empty() || !seen_ids.insert(id.to_string()) {
+                    continue;
+                }
+                let mut item = serde_json::json!({
+                    "id": id,
+                    "display_name": model["displayName"].as_str().unwrap_or(id),
+                    "api": "google-generative-ai",
+                });
+                if let Some(ctx) = model.get("inputTokenLimit") {
+                    item["inputTokenLimit"] = ctx.clone();
+                }
+                if let Some(out) = model.get("outputTokenLimit") {
+                    item["outputTokenLimit"] = out.clone();
+                }
+                entries.push(item);
+            }
+            return Ok(serde_json::json!({
+                "data": entries,
+                "has_more": false,
+            }));
+        }
         let models = body["data"]
             .as_array()
             .ok_or("供应商模型目录缺少 data 数组")?;
@@ -784,6 +833,9 @@ mod tests {
             last_usage_checked_at: None,
             model_mapping: None,
             client_configs,
+            access_token: None,
+            account_user_id: None,
+            custom_usage_script: None,
         }
     }
 

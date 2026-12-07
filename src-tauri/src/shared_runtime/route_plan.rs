@@ -1,4 +1,4 @@
-use super::session_token::{extract_session_token, is_session_token};
+use super::session_token::{extract_session_token_with_style, is_session_token, InboundAuthStyle};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RequestAuth {
@@ -15,13 +15,21 @@ pub enum RoutePlan {
 }
 
 pub fn classify_request_auth(authorization: Option<&str>, x_api_key: Option<&str>) -> RequestAuth {
-    let authorization = authorization.filter(|value| !value.is_empty());
-    let x_api_key = x_api_key.filter(|value| !value.is_empty());
+    classify_request_auth_with_style(authorization, x_api_key, None, None).0
+}
 
-    match extract_session_token(authorization, x_api_key) {
-        Some(token) if is_session_token(token) => RequestAuth::SessionToken(token.to_string()),
-        Some(_) => RequestAuth::ProviderCredential,
-        None => RequestAuth::Missing,
+pub fn classify_request_auth_with_style(
+    authorization: Option<&str>,
+    x_api_key: Option<&str>,
+    x_goog_api_key: Option<&str>,
+    query: Option<&str>,
+) -> (RequestAuth, Option<InboundAuthStyle>) {
+    match extract_session_token_with_style(authorization, x_api_key, x_goog_api_key, query) {
+        Some((token, style)) if is_session_token(token) => {
+            (RequestAuth::SessionToken(token.to_string()), Some(style))
+        }
+        Some((_, style)) => (RequestAuth::ProviderCredential, Some(style)),
+        None => (RequestAuth::Missing, None),
     }
 }
 

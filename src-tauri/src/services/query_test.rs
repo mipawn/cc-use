@@ -95,21 +95,16 @@ where
         return Err("请先填写服务地址".to_string());
     }
 
-    // The key scope answers with the one credential the editor holds. Only
-    // the account scope may fall back to the saved borrow, mirroring how a
-    // real refresh picks its credential.
+    // Both scopes accept explicit draft credentials without borrowing saved
+    // storage for `key`.
     let api_key = non_empty(input.api_key.as_deref()).or(match scope {
         Scope::Account => fallback_credential,
         Scope::Key => None,
     });
-    let (access_token, user_id) = match scope {
-        Scope::Account => (
-            non_empty(input.access_token.as_deref()),
-            non_empty(input.user_id.as_deref()),
-        ),
-        // A key draft never carries, and never borrows, account credentials.
-        Scope::Key => (None, None),
-    };
+    let (access_token, user_id) = (
+        non_empty(input.access_token.as_deref()),
+        non_empty(input.user_id.as_deref()),
+    );
 
     let vars = ScriptVars {
         base_url: provider.base_url.trim_end_matches('/').to_string(),
@@ -120,13 +115,6 @@ where
 
     let limits = ScriptLimits::default();
     let resolved = balance_service::resolve(script, &vars, &limits)?;
-
-    // The boundary runs before anything is sent, exactly as the refresh runs
-    // it: the same account-target refusal and the same key-only wording.
-    if let Scope::Key = scope {
-        usage_service::guard_key_scope_targets(provider, &resolved)?;
-        usage_service::guard_key_scope_credentials(&resolved)?;
-    }
 
     let usage =
         balance_service::execute(&provider.base_url, script, &vars, &limits, resolved, send)
@@ -280,7 +268,6 @@ fn non_empty(value: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shared_runtime::account_scripts;
     use crate::shared_runtime::query_schemes;
     use std::pin::Pin;
     use std::sync::{Arc, Mutex};
@@ -346,9 +333,10 @@ mod tests {
 
         assert!(result.usage.is_none());
         assert!(!result.is_valid);
-        // The wording belongs to the key scope, and the fallback credential
-        // was never used to resolve the request.
-        assert_eq!(result.error.as_deref(), Some("请先填写或保存当前 API 密钥"));
+        assert_eq!(
+            result.error.as_deref(),
+            Some("添加并启用 API 密钥后可查询额度")
+        );
     }
 
     #[tokio::test]
@@ -378,30 +366,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_key_draft_pointing_at_account_endpoints_is_refused_before_sending() {
-        for script in [
-            account_scripts::script_for(
-                account_scripts::for_legacy_kind("deepseek").expect("deepseek script"),
-            ),
-            account_scripts::script_for(
-                account_scripts::for_legacy_kind("newapi").expect("newapi account script"),
-            ),
-        ] {
-            let mut key_input = input("key", &script);
-            key_input.api_key = Some("sk-live".to_string());
+    async fn a_key_draft_runs_account_style_scripts_with_its_own_credentials() {
+        let newapi_account = query_schemes::scheme_script(query_schemes::SCHEME_NEWAPI_ACCOUNT)
+            .expect("newapi account script");
+        let mut key_input = input("key", &newapi_account);
+        key_input.access_token = Some("draft-access-token".to_string());
+        key_input.user_id = Some("777".to_string());
 
-            let result =
-                run_draft_query_test(&key_input, Some("sk-saved".to_string()), echo_send())
-                    .await
-                    .expect("a domain answer");
+        let result = run_draft_query_test(&key_input, None, |request: ScriptRequest| {
+            Box::pin(async move {
+                assert_eq!(request.url, "https://relay.example.com/api/user/self");
+                assert_eq!(
+                    request.headers.get("Authorization").map(String::as_str),
+                    Some("draft-access-token")
+                );
+                assert_eq!(
+                    request.headers.get("New-Api-User").map(String::as_str),
+                    Some("777")
+                );
+                Ok(serde_json::json!({
+                    "data": { "quota": 2500000, "used_quota": 500000 }
+                }))
+            }) as SentFuture
+        })
+        .await
+        .expect("newapi account draft runs on key scope");
 
-            assert!(result.usage.is_none());
-            assert!(!result.is_valid);
-            assert_eq!(
-                result.error.as_deref(),
-                Some(query_schemes::KEY_QUERY_ACCOUNT_TARGET_MESSAGE)
-            );
-        }
+        assert_eq!(result.error, None);
+        assert!(result.is_valid);
+        let usage = result.usage.expect("usage");
+        assert_eq!(usage.remaining, Some(5.0));
+        assert_eq!(usage.used, Some(1.0));
     }
 
     /// The Command Code script is a key-scope answer now: it passes both key

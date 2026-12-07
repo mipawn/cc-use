@@ -60,6 +60,7 @@ fn create_key(db: &Database, provider_id: &str) -> cc_use_lib::models::ApiKey {
         usage_headers: None,
         model_mapping: None,
         client_configs: None,
+        ..Default::default()
     })
     .expect("create api key")
 }

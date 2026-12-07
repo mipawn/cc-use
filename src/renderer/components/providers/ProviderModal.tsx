@@ -1,5 +1,5 @@
 import { getApi } from '../../api'
-import { useCallback, useEffect, useMemo, useState, useRef } from 'react'
+import { useEffect, useMemo, useState, useRef } from 'react'
 import { Modal, Form, Input, Select, Typography, Tooltip, Space, Collapse, Button, Checkbox } from 'antd'
 import { useAppMessage } from '../../hooks/useAppMessage'
 import {
@@ -16,18 +16,11 @@ import type {
   CreateProviderInput,
   ModelsDevProviderSummary,
   ProviderPreset,
-  QuerySchemeInfo,
-  QueryTestInput,
-  QueryTestResult,
   ApiKey,
   ClientKind,
 } from '@shared/types'
 import styles from './ProviderModal.module.css'
 
-import QuerySettingsSection, {
-  type QueryScriptValue,
-  type QuerySectionTestInput,
-} from '../query/QuerySettingsSection'
 import {
   PROVIDER_ICON_CHOICES,
   providerIconFilename,
@@ -35,7 +28,6 @@ import {
 } from '../../utils/providerIcon'
 import { invalidateUploadedIcon, isUploadedIconDeleted } from '../../utils/providerIconCache'
 import ProviderIcon from './ProviderIcon'
-import { effectiveQuery } from '../../utils/accountQuery'
 import { supportsKeyClient } from '../../utils/clientSupport'
 
 const { Text } = Typography
@@ -61,33 +53,6 @@ interface ProviderModalProps {
   embedded?: boolean
 }
 
-/**
- * The draft's query state. The script text is the source of truth (it is what
- * gets saved), while the scheme marker is the display tier on top of it.
- */
-type AccountQueryValue = QueryScriptValue
-
-/** Byte-identical recognition; `custom` for other text, no scheme when empty. */
-function recogniseScheme(script: string, schemes: QuerySchemeInfo[]): string {
-  if (!script.trim()) return ''
-  return schemes.find((scheme) => scheme.script === script)?.id ?? 'custom'
-}
-
-/**
- * The query state a stored row opens with. A stored config decides the switch
- * and the scheme; a pre-config row keeps its implicit enabled intent from the
- * script (the same rule the Rust runtime applies). Recognition is a display
- * tier: the text is never rewritten to fit it (D5).
- */
-function providerQueryValue(provider: Provider, schemes: QuerySchemeInfo[]): AccountQueryValue {
-  const script = provider.walletBalanceScript ?? ''
-  const effective = effectiveQuery(provider.queryConfig, provider.walletBalanceScript)
-  const schemeId = provider.queryConfig
-    ? provider.queryConfig.schemeId
-    : recogniseScheme(script, schemes)
-  return { enabled: effective?.enabled ?? false, schemeId, script }
-}
-
 export default function ProviderModal({
   open,
   provider,
@@ -111,17 +76,6 @@ export default function ProviderModal({
   const [presets, setPresets] = useState<ProviderPreset[]>([])
   const [preset, setPreset] = useState<ProviderPreset | null>(null)
 
-  // The account query: switch + scheme marker + script text. A new provider
-  // starts with no scheme and an empty text — the user's choice enables the
-  // query, never a prefill (D3).
-  const [queryValue, setQueryValue] = useState<AccountQueryValue>({
-    enabled: false,
-    schemeId: '',
-    script: '',
-  })
-  const [querySchemes, setQuerySchemes] = useState<QuerySchemeInfo[]>([])
-  // The offline save-validation failure for the query script, shown in place.
-  const [queryError, setQueryError] = useState<string | null>(null)
   // Headers added to this provider's inference traffic, as a JSON object.
   const [requestHeaders, setRequestHeaders] = useState('')
   const [modelsDevProviders, setModelsDevProviders] = useState<ModelsDevProviderSummary[]>([])
@@ -131,17 +85,7 @@ export default function ProviderModal({
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const iconListRevision = useRef(0)
-  const schemesRevisionRef = useRef(0)
-  // Latest catalogue snapshot for effects that must not depend on its identity.
-  const querySchemesRef = useRef<QuerySchemeInfo[]>([])
-  // Legacy-row recognition is a display refinement, applied once per open and
-  // only while the draft has not been touched by the user.
-  const queryTouchedRef = useRef(false)
   const message = useAppMessage()
-
-  useEffect(() => {
-    querySchemesRef.current = querySchemes
-  }, [querySchemes])
 
   // The catalogue is code, not user data; it only seeds a new provider.
   useEffect(() => {
@@ -163,25 +107,6 @@ export default function ProviderModal({
       .catch(() => setPresets([]))
     return () => {
       iconListRevision.current += 1
-    }
-  }, [open])
-
-  useEffect(() => {
-    if (!open) return
-    let active = true
-    const revision = ++schemesRevisionRef.current
-    getApi()
-      .balance.schemes('account')
-      .then((list) => {
-        if (active && revision === schemesRevisionRef.current) setQuerySchemes(list)
-      })
-      .catch(() => {
-        // Without the catalogue the stored script still edits and saves the
-        // same way; only the named-scheme recognition is unavailable.
-        if (active && revision === schemesRevisionRef.current) setQuerySchemes([])
-      })
-    return () => {
-      active = false
     }
   }, [open])
 
@@ -220,12 +145,9 @@ export default function ProviderModal({
           httpProxy: provider.httpProxy,
           website: provider.website,
           remark: provider.remark,
-          token: provider.token,
-          walletBalanceUserId: provider.walletBalanceUserId,
           responsesRectifier: provider.responsesRectifier ?? false,
         })
         setPreset(null)
-        setQueryValue(providerQueryValue(provider, querySchemesRef.current))
         setRequestHeaders(formatHeaders(provider.requestHeaders))
         if (provider.icon && isIconChoice(provider.icon)) {
           setSelectedIcon(provider.icon)
@@ -244,57 +166,20 @@ export default function ProviderModal({
         setShowAdvanced(true)
       } else {
         form.resetFields()
-        form.setFieldsValue({ walletBalanceUserId: undefined, responsesRectifier: false })
+        form.setFieldsValue({ responsesRectifier: false })
         setSelectedIcon('claude')
         setCustomIconPath(null)
         setShowAdvanced(false)
         setPreset(null)
-        // A new provider starts with the query off, no scheme and no text:
-        // the query is a choice the user makes, not a field to read (D3).
-        setQueryValue({ enabled: false, schemeId: '', script: '' })
         setRequestHeaders('')
       }
-      setQueryError(null)
-      queryTouchedRef.current = false
     } else {
       setDeleteIcon(null)
     }
   }, [open, provider, form])
 
-  /**
-   * Legacy rows (no stored config) classify by byte-equal recognition once the
-   * scheme catalogue is known. Display only: the script text is never touched,
-   * and a user-touched draft keeps whatever the user chose.
-   */
-  useEffect(() => {
-    if (!open || !provider || provider.queryConfig || queryTouchedRef.current) return
-    const recognised = recogniseScheme(queryValue.script, querySchemes)
-    if (recognised === queryValue.schemeId) return
-    setQueryValue((previous) => ({ ...previous, schemeId: recognised }))
-  }, [open, provider, queryValue, querySchemes])
-
-  /**
-   * Fill the form from a template, in full.
-   *
-   * The template decides every field it governs, including the ones it leaves
-   * empty. Carrying the previous template's address forward would point a New
-   * API provider at DeepSeek's endpoint and leave the user to notice — the
-   * dialog would look like it had applied the template when it had not.
-   *
-   * The query is only prefilled, never enabled: the preset ships its script
-   * text and the recognised scheme marker, and the switch stays where the user
-   * set it (D3).
-   */
   const applyPreset = (next: ProviderPreset) => {
     setPreset(next)
-    const script = next.walletBalanceScript ?? ''
-    setQueryValue((previous) => ({
-      enabled: previous.enabled,
-      schemeId: recogniseScheme(script, querySchemes),
-      script,
-    }))
-    queryTouchedRef.current = false
-    setQueryError(null)
     form.setFieldsValue({
       name: next.defaultName,
       baseUrl: next.baseUrl,
@@ -308,50 +193,6 @@ export default function ProviderModal({
       setModelsDevSource(undefined)
     }
   }
-
-  const handleQueryChange = (draft: AccountQueryValue) => {
-    queryTouchedRef.current = true
-    setQueryValue(draft)
-  }
-
-  // Draft-test assembly. This callback's identity is the section's
-  // input-freshness signal (A6): rebuilding the provider draft (address,
-  // proxy, account credentials) invalidates a pending test's result.
-  const draftBaseUrl = Form.useWatch('baseUrl', form)
-  const draftProxy = Form.useWatch('httpProxy', form)
-  const draftToken = Form.useWatch('token', form)
-  const draftUserId = Form.useWatch('walletBalanceUserId', form)
-
-  const handleDraftTest = useCallback(
-    async (input: QuerySectionTestInput): Promise<QueryTestResult> => {
-      const baseUrl = String(draftBaseUrl ?? '').trim()
-      const proxy = String(draftProxy ?? '').trim()
-      const accessToken = String(draftToken ?? '').trim()
-      const userId = String(draftUserId ?? '').trim()
-      const draft: QueryTestInput = {
-        scope: 'account',
-        baseUrl,
-        script: input.script,
-        // The account scope borrows a saved credential server-side when no
-        // draft key is supplied; nothing is persisted either way.
-        ...(provider?.id ? { providerId: provider.id } : {}),
-        ...(proxy ? { httpProxy: proxy } : {}),
-        // The access token and the user id are the account credentials the
-        // provider stores; a key value is never typed here.
-        ...(accessToken ? { accessToken } : {}),
-        ...(userId ? { userId } : {}),
-      }
-      return getApi().balance.testDraft(draft)
-    },
-    [provider?.id, draftBaseUrl, draftProxy, draftToken, draftUserId],
-  )
-
-  // The account query belongs to account-scoped providers only. A per-key
-  // provider's quota lives on its keys, so the whole account section is hidden
-  // and the provider level only says where the quota is asked. An edited row
-  // follows its stored scope; a new one follows the selected template.
-  const accountQueryAvailable =
-    (provider?.queryScope ?? preset?.queryScope ?? 'account') === 'account'
 
   // Client support belongs to keys, not the provider's name, URL or icon.
   // Templates and contextual creation only describe future keys.
@@ -384,20 +225,6 @@ export default function ProviderModal({
     try {
       setLoading(true)
       const values = await form.validateFields()
-
-      // A script is text until something evaluates it, so it is evaluated here
-      // — without sending anything, and without a credential — rather than
-      // left to fail the next time the balance is refreshed.
-      const script = accountQueryAvailable ? queryValue.script.trim() : ''
-      if (script) {
-        try {
-          await getApi().balance.checkScript(script, values.baseUrl?.trim() ?? '')
-        } catch (error) {
-          setQueryError(String(error))
-          return
-        }
-      }
-
       const iconValue = selectedIcon === 'custom' ? customIconPath : selectedIcon
 
       const savedProvider = await onSave({
@@ -407,28 +234,9 @@ export default function ProviderModal({
         httpProxy: values.httpProxy?.trim(),
         website: values.website?.trim(),
         remark: values.remark?.trim(),
-        token: values.token?.trim(),
         icon: iconValue || undefined,
-        // A key-scope provider has no account query to write: the fields are
-        // hidden, so they are left untouched instead of being cleared by a
-        // draft the user never saw (the backend keeps its stored values).
-        // The script outlives the switch: a parked (off) query keeps its text,
-        // and enabling again runs exactly what was there (D4).
-        walletBalanceScript: accountQueryAvailable
-          ? provider
-            ? script
-            : script || undefined
-          : undefined,
         requestHeaders: requestHeaders.trim() || undefined,
-        // The account query is the script now; there is no service kind left
-        // to record, and these columns are what the migration reads.
-        walletBalanceType: accountQueryAvailable ? (script ? 'custom' : 'none') : undefined,
-        queryConfig: accountQueryAvailable
-          ? {
-              enabled: queryValue.enabled,
-              schemeId: queryValue.schemeId || 'custom',
-            }
-          : undefined,
+        walletBalanceType: 'none',
         usageType: 'none',
         requestAdapter: provider ? provider.requestAdapter : (preset?.requestAdapter ?? 'none'),
         // A hidden advanced control must not overwrite an existing choice.
@@ -506,16 +314,6 @@ export default function ProviderModal({
     }
   }
 
-  // Which credentials the current query asks for: the chosen scheme's list,
-  // plus any variable a hand-written script still names.
-  const selectedQueryScheme = querySchemes.find((scheme) => scheme.id === queryValue.schemeId)
-  const queriesToken =
-    selectedQueryScheme?.credentialRequirements.includes('accessToken') ||
-    queryValue.script.includes('{{accessToken}}')
-  const queriesUserId =
-    selectedQueryScheme?.credentialRequirements.includes('userId') ||
-    queryValue.script.includes('{{userId}}')
-
   const formBody = (
     <div className={styles.body}>
       <Form
@@ -523,8 +321,6 @@ export default function ProviderModal({
         layout='vertical'
         className={styles.form}
         initialValues={{
-          walletBalanceType: 'none',
-          usageType: 'none',
           responsesRectifier: false,
         }}
       >
@@ -728,62 +524,11 @@ export default function ProviderModal({
               </div>
             </div>
 
-            {/* The account query has its own dedicated section above the
-                advanced settings: the switch, the scheme choice and the draft
-                test are the everyday path, and the code stays behind an
-                explicit custom entry. A per-key provider has no account query
-                at all: the section is replaced by a hint pointing at the key
-                cards, where its quota is asked. */}
+            {/* Quotas now live on individual keys; only keep the helpful hint */}
             <div className={styles.queryBlock}>
-              {accountQueryAvailable ? (
-                <>
-                  <div className={styles.sectionHeader}>
-                    <WalletOutlined className={styles.sectionIcon} />
-                    <Text strong>{t('providers.accountQuerySection')}</Text>
-                  </div>
-                  <QuerySettingsSection
-                    scope='account'
-                    value={queryValue}
-                    onChange={handleQueryChange}
-                    testVisible
-                    onDraftTest={handleDraftTest}
-                  />
-                  {/* Only the credentials the chosen query actually asks for;
-                      these live beside the choice they answer. */}
-                  {queriesToken && (
-                    <Form.Item
-                      name='token'
-                      label={t('providers.token')}
-                      extra={t('providers.accountCredentialHint')}
-                      className={styles.queryCredential}
-                    >
-                      <Input.Password
-                        placeholder={t('providers.tokenPlaceholder')}
-                        size='large'
-                        className={styles.input}
-                      />
-                    </Form.Item>
-                  )}
-                  {queriesUserId && (
-                    <Form.Item
-                      name='walletBalanceUserId'
-                      label={t('providers.userId')}
-                      className={styles.queryCredential}
-                    >
-                      <Input placeholder={t('providers.userIdPlaceholder')} />
-                    </Form.Item>
-                  )}
-                  {queryError && (
-                    <Text type='danger' role='alert' className={styles.queryNote}>
-                      {queryError}
-                    </Text>
-                  )}
-                </>
-              ) : (
-                <Text type='secondary' className={styles.queryNote}>
-                  {t('providers.keyScopeQueryHint')}
-                </Text>
-              )}
+              <Text type='secondary' className={styles.queryNote}>
+                {t('providers.keyScopeQueryHint')}
+              </Text>
             </div>
 
             {/* Advanced Settings - Collapsible */}

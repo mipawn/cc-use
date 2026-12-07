@@ -24,6 +24,7 @@ pub mod projects;
 pub mod provider_model_catalogs;
 pub mod providers;
 pub mod proxy_sessions;
+mod quota_all_key_upgrade;
 mod quota_scope_upgrade;
 pub mod request_logs;
 pub mod settings;
@@ -58,7 +59,10 @@ fn connection_config_error(message: String) -> rusqlite::Error {
 fn snapshot_legacy_gateway_config(
     client_configs: Option<&str>,
 ) -> Result<crate::models::GatewayConnectionConfig, rusqlite::Error> {
-    let mut config = crate::models::GatewayConnectionConfig::default();
+    let mut config = crate::models::GatewayConnectionConfig {
+        auth_scheme: "bearer".to_string(),
+        ..Default::default()
+    };
     let Some(raw) = client_configs.map(str::trim).filter(|raw| !raw.is_empty()) else {
         return Ok(config);
     };
@@ -208,7 +212,8 @@ impl Database {
                 provider_id TEXT PRIMARY KEY REFERENCES providers(id) ON DELETE CASCADE,
                 models_json TEXT NOT NULL,
                 revision INTEGER NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                query_config_json TEXT
             );
 
             CREATE TABLE IF NOT EXISTS api_keys (
@@ -232,6 +237,9 @@ impl Database {
                 usage_script TEXT,
                 -- v3.18.0: the quota query switch and catalogue scheme.
                 query_config TEXT,
+                access_token TEXT,
+                account_user_id TEXT,
+                custom_usage_script TEXT,
                 client_configs TEXT
             );
 
@@ -460,6 +468,9 @@ impl Database {
         // OpenCode Go and Command Code moved their quota to the key scope: mark
         // the providers that used the old account query and clear its columns.
         self.upgrade_quota_scope()?;
+        // Unify all quota queries at the key level: migrate any remaining
+        // provider-level account query credentials/scripts onto a key once.
+        self.upgrade_quota_all_key_level()?;
         self.migrate_legacy_keys_to_client_profiles()?;
         // v3.25.0: the Antigravity failure signal only exists in rows written
         // after the columns above. Nothing else would force a re-read, because
@@ -815,6 +826,12 @@ impl Database {
             // Upstream request model (post-mapping) and actual upstream response model.
             "ALTER TABLE request_logs ADD COLUMN upstream_request_model TEXT",
             "ALTER TABLE request_logs ADD COLUMN response_model TEXT",
+            // Key-level independent quota credentials and custom script storage.
+            "ALTER TABLE api_keys ADD COLUMN access_token TEXT",
+            "ALTER TABLE api_keys ADD COLUMN account_user_id TEXT",
+            "ALTER TABLE api_keys ADD COLUMN custom_usage_script TEXT",
+            // Persisted query connection config for provider model catalog modal.
+            "ALTER TABLE provider_model_catalogs ADD COLUMN query_config_json TEXT",
         ];
 
         for stmt in &alter_statements {

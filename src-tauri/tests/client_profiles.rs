@@ -340,6 +340,7 @@ fn lossless_migration_converts_legacy_keys_into_client_profiles_once() {
                     "claude_code": { "baseUrl": "https://api.deepseek.com/anthropic", "authScheme": "bearer" },
                     "codex": { "baseUrl": "https://api.deepseek.com", "authScheme": "bearer" }
                 })),
+                ..Default::default()
             })
             .unwrap();
 

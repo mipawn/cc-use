@@ -536,19 +536,17 @@ fn provider_query_scope_is_derived_from_the_preset_at_creation() {
 
     assert_eq!(create("go", Some("opencode-go")).query_scope, "key");
     assert_eq!(create("cc", Some("command-code")).query_scope, "key");
-    assert_eq!(create("deepseek", Some("deepseek")).query_scope, "account");
-    assert_eq!(create("newapi", Some("newapi")).query_scope, "account");
-    assert_eq!(create("custom", Some("custom")).query_scope, "account");
-    assert_eq!(create("hand-made", None).query_scope, "account");
+    assert_eq!(create("deepseek", Some("deepseek")).query_scope, "key");
+    assert_eq!(create("newapi", Some("newapi")).query_scope, "key");
+    assert_eq!(create("custom", Some("custom")).query_scope, "key");
+    assert_eq!(create("hand-made", None).query_scope, "key");
     assert_eq!(
         create("future", Some("from-a-newer-build")).query_scope,
-        "account"
+        "key"
     );
 
-    // Editing the origin label never changes the scope: the stored value is
-    // kept, exactly like it is not a form field.
     let provider = create("relabelled", None);
-    assert_eq!(provider.query_scope, "account");
+    assert_eq!(provider.query_scope, "key");
     let updated = fixture
         .db
         .provider_update(&UpdateProviderInput {
@@ -586,15 +584,13 @@ fn provider_query_scope_is_derived_from_the_preset_at_creation() {
         .unwrap();
     assert_eq!(updated.preset_id, "opencode-go");
     assert_eq!(
-        updated.query_scope, "account",
-        "update keeps the stored scope"
+        updated.query_scope, "key",
+        "all providers remain key-scoped"
     );
 }
 
-/// A database that predates the column reads the SQL default, and the ALTER
-/// path is what gives it to existing installs.
 #[test]
-fn an_upgraded_database_defaults_the_scope_to_account() {
+fn an_upgraded_database_migrates_the_scope_to_key() {
     let fixture = TempDb::new();
     let provider = create_plain_provider(&fixture, "plain");
     let scope: String = fixture
@@ -606,7 +602,7 @@ fn an_upgraded_database_defaults_the_scope_to_account() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(scope, "account");
+    assert_eq!(scope, "key");
 }
 
 fn create_plain_provider(fixture: &TempDb, name: &str) -> cc_use_lib::models::Provider {

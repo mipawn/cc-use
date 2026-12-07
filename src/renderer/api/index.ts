@@ -49,6 +49,8 @@ function buildApi(): Api {
       getModelCatalog: (providerId) => invoke('provider_model_catalog_get', { providerId }),
       saveModelCatalog: (providerId, models, revision) =>
         invoke('provider_model_catalog_save', { providerId, models, revision }),
+      saveModelCatalogQueryConfig: (providerId, queryConfig) =>
+        invoke('provider_model_catalog_query_config_save', { providerId, queryConfig }),
       queryModels: (input) => invoke('provider_model_catalog_query', { input }),
       queryModelsDev: (input) => invoke('models_dev_query', { input }),
       enrichModels: (input) => invoke('models_dev_enrich', { input }),

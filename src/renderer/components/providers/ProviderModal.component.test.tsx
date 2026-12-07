@@ -152,26 +152,6 @@ const newapi: ProviderPreset = {
   defaultKeyConfig: { types: ['claude_code'] },
 }
 
-/** A per-key template: it ships no account query and hides the account block. */
-const opencodeGo: ProviderPreset = {
-  id: 'opencode-go',
-  defaultName: 'OpenCode Go',
-  baseUrl: 'https://opencode.ai/zen/go',
-  icon: 'claude',
-  requiresSiteAddress: false,
-  needsAccountCredential: false,
-  queryScope: 'key',
-  walletBalanceType: 'none',
-  walletBalanceUrl: null,
-  walletBalanceHeaders: null,
-  usageType: 'none',
-  usageUrl: null,
-  usageHeaders: null,
-  walletBalanceScript: null,
-  requestAdapter: 'none',
-  defaultKeyConfig: { types: ['claude_code'] },
-}
-
 let mounted: { root: Root; container: HTMLElement } | null = null
 
 beforeEach(() => {
@@ -265,50 +245,6 @@ async function clickPreset(index: number) {
   const chips = document.body.querySelectorAll('[class*="presetChip"]')
   await act(async () => {
     ;(chips[index] as HTMLElement).click()
-    await new Promise((resolve) => setTimeout(resolve, 0))
-  })
-  await settle()
-}
-
-/** The section picks a scheme by opening its dropdown and choosing an option. */
-async function chooseScheme(label: string) {
-  const trigger = document.body.querySelector('input[aria-label="querySchemes.schemeSelectLabel"]')
-  expect(trigger).not.toBeNull()
-  await act(async () => {
-    ;(trigger as HTMLElement).dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'ArrowDown', keyCode: 40, bubbles: true }),
-    )
-    await new Promise((resolve) => setTimeout(resolve, 0))
-  })
-  const option = Array.from(document.body.querySelectorAll('.ant-select-item-option')).find(
-    (item) => item.textContent === label,
-  )
-  expect(option).toBeDefined()
-  await act(async () => {
-    ;(option as HTMLElement).click()
-    await new Promise((resolve) => setTimeout(resolve, 0))
-  })
-  await settle()
-}
-
-/** The selected scheme, read from the select's own rendering. */
-function schemeSelectValue(): string {
-  return (
-    document.body
-      .querySelector('input[aria-label="querySchemes.schemeSelectLabel"]')
-      ?.closest('.ant-select')
-      ?.querySelector('.ant-select-content-value')
-      ?.getAttribute('title') ?? ''
-  )
-}
-
-async function clickButton(text: string) {
-  const button = Array.from(document.body.querySelectorAll('button')).find(
-    (item) => item.textContent === text,
-  )!
-  expect(button).toBeDefined()
-  await act(async () => {
-    button.click()
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
   await settle()
@@ -511,32 +447,15 @@ it('offers the catalogue on a new provider', async () => {
   expect(document.body.querySelectorAll('[class*="iconItem"]').length).toBe(4 + 1)
 })
 
-it('starts a new provider with the query off, no scheme and an empty script', async () => {
+it('never renders account-level balance query controls and shows key-scope hint', async () => {
   await render(null)
 
-  // The account query is a section to configure, not a code template to read:
-  // nothing here enables itself, and no starter script exists any more (D3).
-  expect(document.body.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('false')
-  expect(document.body.textContent).toContain('providers.accountQuerySection')
-  expect(document.body.textContent).not.toContain('providers.scriptPlaceholder')
-  // No query configuration exists yet, so the editor has nothing to show.
+  expect(document.body.textContent).toContain('providers.keyScopeQueryHint')
+  expect(document.body.querySelector('[role="switch"]')).toBeNull()
+  expect(document.body.querySelector('input[aria-label="querySchemes.schemeSelectLabel"]')).toBeNull()
+  expect(document.body.querySelector('input#token')).toBeNull()
+  expect(document.body.querySelector('input#walletBalanceUserId')).toBeNull()
   expect(scriptEditor()).toBeUndefined()
-  expect(schemeSelectValue()).toBe('')
-})
-
-it('recognises a chosen preset script and pre-fills the scheme without enabling it', async () => {
-  await render(null)
-  await clickPreset(1) // deepseek
-
-  expect(fieldValue('baseUrl')).toBe('https://api.deepseek.com')
-  expect(fieldValue('name')).toBe('deepseek')
-  // Display-only recognition: the scheme marker shows, the switch stays off,
-  // and the script text lives behind the custom affordance (D3).
-  expect(schemeSelectValue()).toBe('querySchemes.deepseekAccount')
-  expect(document.body.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('false')
-
-  await clickButton('querySchemes.basedOnScheme')
-  expect(scriptEditor()?.value).toBe(DEEPSEEK_SCRIPT)
 })
 
 it('resets the address when a template that has none of its own is chosen', async () => {
@@ -551,157 +470,6 @@ it('resets the address when a template that has none of its own is chosen', asyn
   await clickPreset(2)
   expect(fieldValue('baseUrl')).toBe('')
   expect(fieldValue('name')).toBe('')
-})
-
-it('clears the query the same way the blank template clears the other fields', async () => {
-  await render(null)
-
-  await clickPreset(1)
-  expect(schemeSelectValue()).toBe('querySchemes.deepseekAccount')
-
-  // The blank template owns the query field too: it empties it and clears the
-  // marker, and nothing re-enables by itself (D3).
-  await clickPreset(0)
-  expect(schemeSelectValue()).toBe('')
-  expect(document.body.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('false')
-  expect(document.body.textContent).not.toContain('querySchemes.customize')
-})
-
-it('stores a preset script as a parked, disabled configuration', async () => {
-  const onSave = await render(null)
-  await clickPreset(1)
-  await submit()
-
-  expect(onSave).toHaveBeenCalledTimes(1)
-  expect(onSave.mock.calls[0][0]).toMatchObject({
-    presetId: 'deepseek',
-    baseUrl: 'https://api.deepseek.com',
-    name: 'deepseek',
-    walletBalanceScript: DEEPSEEK_SCRIPT,
-    walletBalanceType: 'custom',
-    // Prefill is not configuration: the switch the user never touched stays
-    // off, and the scheme marker records where the script came from (D3).
-    queryConfig: { enabled: false, schemeId: 'deepseek-account' },
-    usageType: 'none',
-  })
-  expect(onSave.mock.calls[0][0].defaultKeyConfig).toMatchObject({
-    types: ['claude_code', 'codex'],
-  })
-})
-
-it('saves the script as the user edited it, not as the preset shipped it', async () => {
-  const onSave = await render(null)
-  await clickPreset(1)
-
-  await clickButton('querySchemes.basedOnScheme')
-  await typeInto(scriptEditor()!, '({ request: { url: "https://x/y" }, extractor: () => ({}) })')
-  await submit()
-
-  expect(onSave.mock.calls[0][0].walletBalanceScript).toBe(
-    '({ request: { url: "https://x/y" }, extractor: () => ({}) })',
-  )
-  expect(onSave.mock.calls[0][0].queryConfig).toMatchObject({
-    enabled: false,
-    schemeId: 'custom',
-  })
-})
-
-it('checks the script before saving, and refuses one the engine rejects', async () => {
-  checkScript.mockRejectedValue('第 1 行无法识别')
-  const onSave = await render(null)
-
-  // The offline check runs on the text that will be stored. Reaching the code
-  // is always a user decision: pick custom in the scheme select, then enter the
-  // script, then save — nothing was ever sent.
-  await fillRequiredFields()
-  await chooseScheme('querySchemes.customize')
-  await clickButton('querySchemes.customize')
-  await typeInto(scriptEditor()!, 'not a script')
-  await submit()
-
-  expect(checkScript).toHaveBeenCalledWith(expect.any(String), 'https://relay.example.com')
-  expect(onSave).not.toHaveBeenCalled()
-  expect(document.body.textContent).toContain('第 1 行无法识别')
-})
-
-it('does not ask the engine about a provider with no query', async () => {
-  const onSave = await render(null)
-  await fillRequiredFields()
-  await submit()
-
-  expect(checkScript).not.toHaveBeenCalled()
-  expect(onSave).toHaveBeenCalledTimes(1)
-  expect(onSave.mock.calls[0][0].walletBalanceScript).toBeUndefined()
-  expect(onSave.mock.calls[0][0].queryConfig).toEqual({ enabled: false, schemeId: 'custom' })
-})
-
-it('opens a saved query with the switch on and keeps the script behind the custom affordance', async () => {
-  // A pre-config legacy row: no stored config, a non-empty script means on.
-  const onSave = await render(
-    providerFixture({
-      walletBalanceScript: DEEPSEEK_SCRIPT,
-      queryConfig: null,
-    }),
-  )
-
-  expect(document.body.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true')
-  expect(document.body.querySelectorAll('[class*="presetChip"]').length).toBe(0)
-  expect(schemeSelectValue()).toBe('querySchemes.deepseekAccount')
-  // The code is hidden until the explicit entry; nothing is lost by the reveal.
-  expect(scriptEditor()).toBeUndefined()
-  await submit()
-
-  expect(onSave.mock.calls[0][0]).toMatchObject({
-    id: 'provider-1',
-    presetId: 'newapi',
-    walletBalanceScript: DEEPSEEK_SCRIPT,
-    queryConfig: { enabled: true, schemeId: 'deepseek-account' },
-  })
-
-  // Entering the code is an explicit choice: the marker becomes custom while
-  // the script text stays verbatim.
-  await clickButton('querySchemes.basedOnScheme')
-  expect(scriptEditor()?.value).toBe(DEEPSEEK_SCRIPT)
-})
-
-it('classifies an unrecognised legacy script as custom with the original text preserved', async () => {
-  const handWritten = '({ hand: "written" })'
-  const onSave = await render(
-    providerFixture({
-      walletBalanceScript: handWritten,
-      queryConfig: null,
-    }),
-  )
-
-  // No catalogue entry owns the text, so the explicit custom entry is the
-  // affordance and the original text is displayed in full (D5).
-  expect(schemeSelectValue()).toBe('querySchemes.customize')
-  await clickButton('querySchemes.customize')
-  expect(scriptEditor()?.value).toBe(handWritten)
-  await submit()
-
-  expect(onSave.mock.calls[0][0]).toMatchObject({
-    walletBalanceScript: handWritten,
-    queryConfig: { enabled: true, schemeId: 'custom' },
-  })
-})
-
-it('keeps the stored configuration and text when editing without touching the query', async () => {
-  const stored = providerFixture({
-    walletBalanceScript: '({ hand: "written" })',
-    queryConfig: { enabled: false, schemeId: 'opencode-go-account' },
-  })
-  const onSave = await render(stored)
-
-  await submit()
-
-  expect(onSave.mock.calls[0][0]).toMatchObject({
-    id: 'provider-1',
-    walletBalanceScript: '({ hand: "written" })',
-    walletBalanceType: 'custom',
-    // The user's stored choice survives untouched (A5/D5).
-    queryConfig: { enabled: false, schemeId: 'opencode-go-account' },
-  })
 })
 
 it('carries the request headers it was given', async () => {
@@ -734,19 +502,6 @@ it('shows nothing — rather than a broken path — when no mark was chosen', as
   expect(document.body.querySelectorAll('[class*="iconItemActive"]').length).toBe(0)
 })
 
-it('asks for the access credentials that the chosen scheme needs', async () => {
-  presets.mockResolvedValue([custom, deepseek, newapi])
-
-  await render(null)
-  await clickPreset(1) // deepseek: borrows a saved key, no account token
-  expect(document.body.querySelector('input#token')).toBeNull()
-  expect(document.body.querySelector('input#walletBalanceUserId')).toBeNull()
-
-  await clickPreset(2) // newapi: names both the account token and the user id
-  expect(document.body.querySelector('input#token')).not.toBeNull()
-  expect(document.body.querySelector('input#walletBalanceUserId')).not.toBeNull()
-})
-
 it('reuses an uploaded icon from the local library', async () => {
   iconList.mockResolvedValue({ uploaded: ['saved-logo.png'] })
   const onSave = await render(providerFixture())
@@ -759,106 +514,7 @@ it('reuses an uploaded icon from the local library', async () => {
   expect(onSave.mock.calls[0][0].icon).toBe('saved-logo.png')
 })
 
-it('persists an explicitly cleared account query', async () => {
-  const onSave = await render(providerFixture({ walletBalanceScript: DEEPSEEK_SCRIPT }))
-  await clickButton('querySchemes.basedOnScheme')
-
-  await typeInto(scriptEditor()!, '')
-  await submit()
-  expect(onSave.mock.calls[0][0].walletBalanceScript).toBe('')
-  expect(onSave.mock.calls[0][0].walletBalanceType).toBe('none')
-})
-
-it('picking a scheme writes the scheme script and leaves every other field alone', async () => {
-  const provider = providerFixture({
-    defaultKeyConfig: { types: ['claude_code', 'codex'] },
-    requestHeaders: '{"X-Keep": "1"}',
-  })
-  const onSave = await render(provider)
-  await chooseScheme('querySchemes.newApiAccount')
-  await submit()
-
-  const saved = onSave.mock.calls[0][0]
-  expect(saved.walletBalanceScript).toBe(NEWAPI_SCRIPT)
-  expect(saved.queryConfig).toEqual({ enabled: true, schemeId: 'newapi-account' })
-  // Query work never touches the rest of the provider (A7).
-  expect(saved.name).toBe(provider.name)
-  expect(saved.baseUrl).toBe(provider.baseUrl)
-  expect(saved.requestHeaders).toBe('{\n  "X-Keep": "1"\n}')
-  expect(saved.defaultKeyConfig).toEqual(provider.defaultKeyConfig ?? undefined)
-  // The stored origin template is untouched by a scheme change.
-  expect(saved.presetId).toBe('newapi')
-})
-
-it('offers the query schemes through one select, with nothing chosen for a new provider', async () => {
-  await render(null)
-
-  // The section owns the choice; a fresh provider shows the placeholder, not a
-  // defaulted scheme (D3).
-  expect(schemeSelectValue()).toBe('')
-  expect(document.body.textContent).toContain('querySchemes.schemePlaceholder')
-  const trigger = document.body.querySelector('.ant-select input[role="combobox"]')
-  expect(trigger).not.toBeNull()
-})
-
-it('runs the draft test against the current provider draft and shows the answer', async () => {
-  const provider = providerFixture({
-    id: 'provider-1',
-    baseUrl: 'https://custom.example.com',
-    token: 'tok-draft',
-  })
-  await render(provider)
-
-  await chooseScheme('querySchemes.deepseekAccount')
-  await clickButton('querySchemes.test')
-  await settle()
-
-  // The account test sends the draft's address and account credentials; it
-  // borrows a saved key server-side through the provider id, never a value.
-  expect(testDraft).toHaveBeenCalledTimes(1)
-  const input = testDraft.mock.calls[0][0]
-  expect(input).toMatchObject({
-    scope: 'account',
-    baseUrl: 'https://custom.example.com',
-    script: DEEPSEEK_SCRIPT,
-    providerId: 'provider-1',
-  })
-  expect(input.apiKey).toBeUndefined()
-  expect(document.body.textContent).toContain('querySchemes.testSuccess')
-  expect(document.body.textContent).toContain('$10.00')
-})
-
-it('hides the account query for a per-key template and points at the key cards', async () => {
-  presets.mockResolvedValue([custom, opencodeGo])
-  await render(null)
-
-  await clickPreset(1) // opencode-go: the quota is asked per key
-
-  expect(document.body.textContent).toContain('providers.keyScopeQueryHint')
-  // No switch, no scheme select, no account credentials: the section is gone.
-  expect(document.body.querySelector('[role="switch"]')).toBeNull()
-  expect(document.body.querySelector('input[aria-label="querySchemes.schemeSelectLabel"]')).toBeNull()
-  expect(document.body.querySelector('input#token')).toBeNull()
-  expect(document.body.querySelector('input#walletBalanceUserId')).toBeNull()
-})
-
-it('updates account query availability when the template changes', async () => {
-  presets.mockResolvedValue([custom, deepseek, opencodeGo])
-  await render(null)
-
-  await clickPreset(1) // deepseek: account scope, the section is offered
-  expect(document.body.querySelector('[role="switch"]')).not.toBeNull()
-  expect(document.body.textContent).not.toContain('providers.keyScopeQueryHint')
-
-  await clickPreset(2) // opencode-go: per key, the section is withdrawn
-  expect(document.body.querySelector('[role="switch"]')).toBeNull()
-  expect(document.body.textContent).toContain('providers.keyScopeQueryHint')
-
-  await clickPreset(1) // and back again
-  expect(document.body.querySelector('[role="switch"]')).not.toBeNull()
-})
-
-it('leaves the hidden account query of an edited per-key provider untouched', async () => {
+it('does not submit provider balance query script or call checkScript on save', async () => {
   const onSave = await render(
     providerFixture({
       queryScope: 'key',
@@ -867,8 +523,6 @@ it('leaves the hidden account query of an edited per-key provider untouched', as
     }),
   )
 
-  // The stored account query is not rendered (and not evaluated); saving the
-  // provider must not clear it either.
   expect(document.body.textContent).toContain('providers.keyScopeQueryHint')
   expect(document.body.querySelector('[role="switch"]')).toBeNull()
   await submit()
@@ -876,7 +530,7 @@ it('leaves the hidden account query of an edited per-key provider untouched', as
   const saved = onSave.mock.calls[0][0]
   expect(saved.walletBalanceScript).toBeUndefined()
   expect(saved.queryConfig).toBeUndefined()
-  expect(saved.walletBalanceType).toBeUndefined()
+  expect(saved.walletBalanceType).toBe('none')
   expect(checkScript).not.toHaveBeenCalled()
 })
 

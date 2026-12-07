@@ -317,15 +317,19 @@ describe('Keys workspace model catalog & provider management', () => {
     })
   })
 
-  it('saves checked models from the embedded catalog tab and updates revision', async () => {
+  it('adds fetched models incrementally into saved models and updates revision', async () => {
     await withPage(async () => {
       await clickTab('keysWorkspace.tabCatalog')
       await clickButton('keys.catalogLoad')
-      const checkbox = document.body.querySelector<HTMLInputElement>(
-        'input[aria-label="cloud-model-a"]',
+      const addButton = document.body.querySelector<HTMLButtonElement>(
+        '[data-fetched-row="cloud-model-a"] button',
       )!
-      await act(async () => checkbox.click())
+      expect(addButton).not.toBeNull()
+      await act(async () => addButton.click())
       await flush()
+      expect(
+        document.body.querySelector('[data-model-row="cloud-model-a"]'),
+      ).not.toBeNull()
       await clickButton('keys.catalogSave')
       expect(mocks.saveCatalog).toHaveBeenCalledWith(
         'provider-1',

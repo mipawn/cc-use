@@ -38,7 +38,7 @@ fn read_connection_config(
 }
 
 /// `Gateway.connectionConfig` is normalized: a SQL NULL (legacy row that the
-/// marker-guarded migration has not touched yet) reads as the Bearer default.
+/// marker-guarded migration has not touched yet) reads as the `"auto"` default.
 fn read_gateway_connection_config(
     raw: Option<String>,
 ) -> Result<GatewayConnectionConfig, rusqlite::Error> {

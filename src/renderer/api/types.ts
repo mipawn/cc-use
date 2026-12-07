@@ -34,6 +34,7 @@ import type {
   Gateway,
   GatewayConnectionConfig,
   ProviderModelCatalog,
+  ProviderModelQueryConfig,
   ClientModel,
   ModelsDevQueryInput,
   ModelsDevQueryResult,
@@ -112,6 +113,10 @@ export interface Api {
       models: ClientModel[],
       revision: number,
     ) => Promise<ProviderModelCatalog>
+    saveModelCatalogQueryConfig: (
+      providerId: string,
+      queryConfig: ProviderModelQueryConfig | null,
+    ) => Promise<ProviderModelQueryConfig | null>
     queryModels: (input: {
       providerId: string
       apiKeyId: string

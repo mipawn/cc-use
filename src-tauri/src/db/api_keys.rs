@@ -17,7 +17,8 @@ fn row_to_api_key(row: &rusqlite::Row) -> Result<ApiKey, rusqlite::Error> {
     //         is_exhausted(5), is_active(6), config(7), usage_type(8),
     //         usage_url(9), usage_path(10), usage_headers(11),
     //         cached_usage(12), last_usage_checked_at(13), model_mapping(14),
-    //         types(15), client_configs(16), usage_script(17), query_config(18)
+    //         types(15), client_configs(16), usage_script(17), query_config(18),
+    //         access_token(19), account_user_id(20), custom_usage_script(21)
     let config_str: Option<String> = row.get(7)?;
     let config = config_str.and_then(|s| serde_json::from_str(&s).ok());
     let client_configs_str: Option<String> = row.get(16)?;
@@ -58,6 +59,9 @@ fn row_to_api_key(row: &rusqlite::Row) -> Result<ApiKey, rusqlite::Error> {
         query_config: crate::shared_runtime::query_schemes::parse_query_config(
             row.get::<_, Option<String>>(18)?.as_deref(),
         ),
+        access_token: non_empty(row.get::<_, Option<String>>(19)?.as_deref()),
+        account_user_id: non_empty(row.get::<_, Option<String>>(20)?.as_deref()),
+        custom_usage_script: non_empty(row.get::<_, Option<String>>(21)?.as_deref()),
     })
 }
 
@@ -65,7 +69,8 @@ fn row_to_api_key(row: &rusqlite::Row) -> Result<ApiKey, rusqlite::Error> {
 const API_KEY_COLUMNS: &str = "id, provider_id, alias, value, priority, is_exhausted, is_active,
         config, usage_type, usage_url, usage_path, usage_headers,
         cached_usage, last_usage_checked_at, model_mapping, types,
-        client_configs, usage_script, query_config";
+        client_configs, usage_script, query_config,
+        access_token, account_user_id, custom_usage_script";
 
 /// The credential the provider's account query would borrow right now, read
 /// straight from storage.
@@ -168,11 +173,26 @@ impl Database {
         let transaction = self.conn.unchecked_transaction()?;
         let borrowed_before = pick_first_available_key_sql(&transaction, &input.provider_id)?;
 
+        let effective_config = crate::shared_runtime::query_schemes::effective_query_config(
+            input.query_config.as_ref(),
+            input.usage_script.as_deref(),
+        );
+        let custom_usage_script = non_empty(input.custom_usage_script.as_deref()).or_else(|| {
+            if effective_config
+                .as_ref()
+                .is_some_and(|cfg| cfg.scheme_id == crate::shared_runtime::SCHEME_CUSTOM)
+            {
+                non_empty(input.usage_script.as_deref())
+            } else {
+                None
+            }
+        });
+
         transaction.execute(
             "INSERT INTO api_keys (id, provider_id, alias, value, secret_ref, types, priority, is_exhausted, is_active,
                 config, usage_type, usage_url, usage_path, usage_headers, model_mapping,
-                client_configs, usage_script, query_config)
-             VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                client_configs, usage_script, query_config, access_token, account_user_id, custom_usage_script)
+             VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
             rusqlite::params![
                 id,
                 input.provider_id,
@@ -189,12 +209,12 @@ impl Database {
                 model_mapping,
                 client_configs_json,
                 non_empty(input.usage_script.as_deref()),
-                crate::shared_runtime::query_schemes::effective_query_config(
-                    input.query_config.as_ref(),
-                    input.usage_script.as_deref(),
-                )
-                .as_ref()
-                .and_then(crate::shared_runtime::query_schemes::serialize_query_config),
+                effective_config
+                    .as_ref()
+                    .and_then(crate::shared_runtime::query_schemes::serialize_query_config),
+                non_empty(input.access_token.as_deref()),
+                non_empty(input.account_user_id.as_deref()),
+                custom_usage_script,
             ],
         )?;
 
@@ -283,6 +303,21 @@ impl Database {
             ));
         }
 
+        if let Some(ref access_token) = input.access_token {
+            sets.push("access_token = ?".to_string());
+            params.push(Box::new(non_empty(Some(access_token.as_str()))));
+        }
+
+        if let Some(ref account_user_id) = input.account_user_id {
+            sets.push("account_user_id = ?".to_string());
+            params.push(Box::new(non_empty(Some(account_user_id.as_str()))));
+        }
+
+        if let Some(ref custom_usage_script) = input.custom_usage_script {
+            sets.push("custom_usage_script = ?".to_string());
+            params.push(Box::new(non_empty(Some(custom_usage_script.as_str()))));
+        }
+
         if sets.is_empty() {
             return self
                 .api_key_get(&input.id)?
@@ -326,6 +361,9 @@ impl Database {
             if previous.value != updated.value
                 || previous.usage_script != updated.usage_script
                 || previous.query_config != updated.query_config
+                || previous.access_token != updated.access_token
+                || previous.account_user_id != updated.account_user_id
+                || previous.custom_usage_script != updated.custom_usage_script
             {
                 transaction.execute(
                     "UPDATE api_keys SET cached_usage = NULL, last_usage_checked_at = NULL

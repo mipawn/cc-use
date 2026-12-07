@@ -260,15 +260,39 @@ export function createFixtureApi(options: FixtureOptions = {}) {
       saveModelCatalog: async (id, models, revision) => {
         mutation('provider.saveModelCatalog')
         provider(id)
-        if (catalogs.get(id)!.revision !== revision)
+        const existing = catalogs.get(id)!
+        if (existing.revision !== revision)
           throw new Error('[fixture] Model catalog revision conflict')
-        const catalog = { models: clone(models), revision: revision + 1, updatedAt: stamp() }
+        const catalog = {
+          models: clone(models),
+          revision: revision + 1,
+          updatedAt: stamp(),
+          ...(existing.queryConfig ? { queryConfig: clone(existing.queryConfig) } : {}),
+        }
         catalogs.set(id, catalog)
         return clone(catalog)
+      },
+      saveModelCatalogQueryConfig: async (id, queryConfig) => {
+        mutation('provider.saveModelCatalogQueryConfig')
+        provider(id)
+        const existing = catalogs.get(id)!
+        const nextConfig = queryConfig ? clone(queryConfig) : null
+        catalogs.set(id, { ...existing, queryConfig: nextConfig })
+        return clone(nextConfig)
       },
       queryModels: async (input) => {
         read('provider.queryModels')
         route(input.providerId, input.apiKeyId)
+        const existing = catalogs.get(input.providerId)!
+        catalogs.set(input.providerId, {
+          ...existing,
+          queryConfig: {
+            apiKeyId: input.apiKeyId,
+            baseUrl: input.connectionConfig.baseUrl ?? null,
+            authScheme: input.connectionConfig.authScheme,
+            userAgent: input.connectionConfig.userAgent ?? null,
+          },
+        })
         return { models: clone(fixtureModels), fromCache: false, fetchedAt: stamp() }
       },
       queryModelsDev: async (input) => {
@@ -634,18 +658,29 @@ export function createFixtureApi(options: FixtureOptions = {}) {
       },
     },
     balance: {
-      schemes: async (scope) =>
-        (['account', 'key'] as const)
-          .filter((s) => !scope || scope === s)
-          .map((s) => ({
-            id: `fixture-${s}`,
-            scope: s,
+      schemes: async (scope) => {
+        if (scope === 'account') return []
+        return [
+          {
+            id: 'fixture-key',
+            scope: 'key' as const,
             labelKey: 'Fixture quota',
             descriptionKey: 'In-memory quota only',
-            credentialRequirements: s === 'key' ? ['apiKey' as const] : ['accessToken' as const],
-            supportsWindows: s === 'account',
-            script: fixtureQueryScripts[s],
-          })),
+            credentialRequirements: ['apiKey' as const],
+            supportsWindows: false,
+            script: fixtureQueryScripts.key,
+          },
+          {
+            id: 'fixture-account',
+            scope: 'key' as const,
+            labelKey: 'Fixture multi-window quota',
+            descriptionKey: 'In-memory multi-window quota only',
+            credentialRequirements: ['accessToken' as const, 'userId' as const],
+            supportsWindows: true,
+            script: fixtureQueryScripts.account,
+          },
+        ]
+      },
       checkScript: async () => ({
         url: 'https://query.fixture.invalid',
         method: 'GET',
@@ -692,8 +727,6 @@ export function createFixtureApi(options: FixtureOptions = {}) {
     keyUsage: {
       refresh: async (id) => {
         const k = key(id)
-        if (provider(k.providerId).queryScope !== 'key')
-          throw new Error('[fixture] Quota belongs to the account, not this key')
         const error =
           scenario === 'quotaError' || scenario === 'error'
             ? 'Synthetic quota query failed; previous cache retained'
@@ -834,7 +867,7 @@ export function createFixtureApi(options: FixtureOptions = {}) {
           isActive: true,
           createdAt: stamp(),
           lastSeenAt: stamp(),
-          connectionConfig: clone(connectionConfig ?? { authScheme: 'bearer' as const }),
+          connectionConfig: clone(connectionConfig ?? { authScheme: 'auto' as const }),
         }
         state.gateways.push(gateway)
         return clone(gateway)

@@ -622,7 +622,7 @@ it('keeps validation inline, never echoes secrets and does not save an invalid d
   expect(modalBody().textContent).not.toContain('sk-real')
 })
 
-it('creates without a model query, defaults to Bearer, and always follows the provider catalog', async () => {
+it('creates without a model query, defaults to auto, and always follows the provider catalog', async () => {
   mocks.list.mockResolvedValue([])
   await renderPage()
   await openCreate()
@@ -639,7 +639,7 @@ it('creates without a model query, defaults to Bearer, and always follows the pr
   await saveModal()
   expect(mocks.create).toHaveBeenCalledWith('Default', 'provider-1', 'key-1', {
     baseUrl: null,
-    authScheme: 'bearer',
+    authScheme: 'auto',
     userAgent: null,
   })
   expect(mocks.modelCatalogPreview).not.toHaveBeenCalled()

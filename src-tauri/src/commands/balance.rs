@@ -263,13 +263,14 @@ pub async fn key_usage_refresh(
         (key, provider)
     };
 
-    // The input snapshot the answer belongs to. The provider key list snapshot
-    // for the borrowed-credential check is only a function of the config; the
-    // key's own value and script below decide whether the answer may land.
+    // The input snapshot the answer belongs to.
     let key_scope_config = crate::shared_runtime::query_schemes::effective_query_config(
         key.query_config.as_ref(),
-        key.usage_script.as_deref(),
+        key.usage_script
+            .as_deref()
+            .or(key.custom_usage_script.as_deref()),
     );
+    let effective_script = crate::services::usage_service::effective_key_script(&key);
 
     let result = crate::services::usage_service::refresh_key_usage(&key, &provider).await;
 
@@ -283,7 +284,7 @@ pub async fn key_usage_refresh(
             let db = db.lock().map_err(|e| e.to_string())?;
 
             // The answer is only current for the configuration it answered
-            // against. If the key, its switch, its script, its credential or
+            // against. If the key, its switch, its script, its credentials or
             // the provider's address moved while the request was in flight,
             // the storage rule (same transaction as the change) has already
             // cleared the cache — and this write-back would silently
@@ -298,13 +299,21 @@ pub async fn key_usage_refresh(
                 .ok_or_else(|| "Provider not found".to_string())?;
             let config_now = crate::shared_runtime::query_schemes::effective_query_config(
                 key_now.query_config.as_ref(),
-                key_now.usage_script.as_deref(),
+                key_now
+                    .usage_script
+                    .as_deref()
+                    .or(key_now.custom_usage_script.as_deref()),
             );
+            let script_now = crate::services::usage_service::effective_key_script(&key_now);
             let address_moved = provider_now.base_url != provider.base_url
                 || provider_now.http_proxy != provider.http_proxy;
             if config_now != key_scope_config
+                || script_now != effective_script
                 || key_now.value != key.value
                 || key_now.usage_script != key.usage_script
+                || key_now.access_token != key.access_token
+                || key_now.account_user_id != key.account_user_id
+                || key_now.custom_usage_script != key.custom_usage_script
                 || address_moved
             {
                 // The stale run is dropped and reported, not stored.

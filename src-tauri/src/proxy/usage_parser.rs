@@ -21,6 +21,7 @@ pub fn parse_usage_from_response(body: &str) -> (Option<TokenUsage>, Option<Stri
     let model = json
         .get("model")
         .or_else(|| json.get("response").and_then(|r| r.get("model")))
+        .or_else(|| json.get("modelVersion"))
         .and_then(|m| m.as_str())
         .map(|s| s.to_string());
     let usage = parse_usage_from_json(&json);
@@ -29,11 +30,49 @@ pub fn parse_usage_from_response(body: &str) -> (Option<TokenUsage>, Option<Stri
 }
 
 fn parse_usage_from_json(json: &serde_json::Value) -> Option<TokenUsage> {
+    if let Some(meta) = json
+        .get("usageMetadata")
+        .and_then(parse_gemini_usage_metadata)
+    {
+        return Some(meta);
+    }
     let usage = json
         .get("usage")
         .or_else(|| json.get("response").and_then(|r| r.get("usage")))
         .or_else(|| find_usage_value(json))?;
     parse_usage_value(usage)
+}
+
+fn parse_gemini_usage_metadata(usage: &serde_json::Value) -> Option<TokenUsage> {
+    let prompt = usage
+        .get("promptTokenCount")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let cached = usage
+        .get("cachedContentTokenCount")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let candidates = usage
+        .get("candidatesTokenCount")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let thoughts = usage
+        .get("thoughtsTokenCount")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let has_any = usage.get("promptTokenCount").is_some()
+        || usage.get("candidatesTokenCount").is_some()
+        || usage.get("thoughtsTokenCount").is_some()
+        || usage.get("cachedContentTokenCount").is_some();
+    if !has_any {
+        return None;
+    }
+    Some(TokenUsage {
+        input_tokens: prompt.saturating_sub(cached),
+        output_tokens: candidates + thoughts,
+        cache_read_tokens: cached,
+        cache_creation_tokens: 0,
+    })
 }
 
 fn find_usage_value(json: &serde_json::Value) -> Option<&serde_json::Value> {
@@ -250,6 +289,22 @@ impl StreamUsageAccumulator {
         {
             self.completed = true;
         }
+        if data
+            .get("candidates")
+            .and_then(|value| value.as_array())
+            .is_some_and(|candidates| {
+                candidates.iter().any(|candidate| {
+                    candidate
+                        .get("finishReason")
+                        .and_then(|reason| reason.as_str())
+                        .is_some_and(|reason| {
+                            !reason.is_empty() && reason != "FINISH_REASON_UNSPECIFIED"
+                        })
+                })
+            })
+        {
+            self.completed = true;
+        }
 
         if contains_generated_output(&data) {
             self.output_event_count += 1;
@@ -339,10 +394,20 @@ impl StreamUsageAccumulator {
                 self.cache_creation_tokens = parsed.cache_creation_tokens;
             }
         }
+        if let Some(parsed) = data
+            .get("usageMetadata")
+            .and_then(parse_gemini_usage_metadata)
+        {
+            self.input_tokens = parsed.input_tokens;
+            self.output_tokens = parsed.output_tokens;
+            self.cache_read_tokens = parsed.cache_read_tokens;
+            self.cache_creation_tokens = parsed.cache_creation_tokens;
+        }
         if self.model.is_none() {
             if let Some(m) = data
                 .get("response")
                 .and_then(|response| response.get("model"))
+                .or_else(|| data.get("modelVersion"))
                 .and_then(|v| v.as_str())
             {
                 self.model = Some(m.to_string());
@@ -426,22 +491,35 @@ fn contains_generated_output(data: &serde_json::Value) -> bool {
             let item = &data["item"];
             item["type"] == "function_call" && nonempty(item.get("name"))
         }
-        _ => data["choices"].as_array().is_some_and(|choices| {
-            choices.iter().any(|choice| {
-                let delta = &choice["delta"];
-                ["content", "reasoning_content", "reasoning", "refusal"]
-                    .iter()
-                    .any(|key| nonempty(delta.get(key)))
-                    || delta["tool_calls"].as_array().is_some_and(|calls| {
-                        calls.iter().any(|call| {
-                            nonempty(call["function"].get("name"))
-                                || nonempty(call["function"].get("arguments"))
+        _ => {
+            data["choices"].as_array().is_some_and(|choices| {
+                choices.iter().any(|choice| {
+                    let delta = &choice["delta"];
+                    ["content", "reasoning_content", "reasoning", "refusal"]
+                        .iter()
+                        .any(|key| nonempty(delta.get(key)))
+                        || delta["tool_calls"].as_array().is_some_and(|calls| {
+                            calls.iter().any(|call| {
+                                nonempty(call["function"].get("name"))
+                                    || nonempty(call["function"].get("arguments"))
+                            })
                         })
-                    })
-                    || nonempty(delta["function_call"].get("name"))
-                    || nonempty(delta["function_call"].get("arguments"))
+                        || nonempty(delta["function_call"].get("name"))
+                        || nonempty(delta["function_call"].get("arguments"))
+                })
+            }) || data["candidates"].as_array().is_some_and(|candidates| {
+                candidates.iter().any(|candidate| {
+                    candidate["content"]["parts"]
+                        .as_array()
+                        .is_some_and(|parts| {
+                            parts.iter().any(|part| {
+                                nonempty(part.get("text"))
+                                    || nonempty(part["functionCall"].get("name"))
+                            })
+                        })
+                })
             })
-        }),
+        }
     }
 }
 

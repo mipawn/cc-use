@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getApi } from '../../api'
-import { Alert, Button, Modal, Form, Input, Typography, Space, Select, Tabs } from 'antd'
+import { Button, Modal, Form, Input, Typography, Space, Select, Tabs } from 'antd'
 import { useAppMessage } from '../../hooks/useAppMessage'
 import { DesktopOutlined, CodeOutlined } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
@@ -36,7 +36,6 @@ import {
 import { isOfficialDeepSeekProvider } from '../../utils/officialProviders'
 import { hasClientOverride, mergeClientConfig } from '../../utils/clientConfig'
 import { effectiveQuery } from '../../utils/accountQuery'
-import { isAccountShapedScript } from '../../utils/queryScriptShape'
 import QuerySettingsSection, {
   type QueryScriptValue,
   type QuerySectionTestInput,
@@ -96,6 +95,10 @@ export default function KeyEditModal({
     schemeId: '',
     script: '',
   })
+  const [accessToken, setAccessToken] = useState('')
+  const [accountUserId, setAccountUserId] = useState('')
+  const [customUsageScript, setCustomUsageScript] = useState('')
+  const [schemes, setSchemes] = useState<import('@shared/types').QuerySchemeInfo[]>([])
   // A create's seed text comes from the provider template; an untouched,
   // disabled seed is not configuration and is not stored.
   const seededUsageScriptRef = useRef('')
@@ -129,22 +132,56 @@ export default function KeyEditModal({
   // pending test's result.
   const draftKeyValue = Form.useWatch('value', form)
 
+  useEffect(() => {
+    if (!open) return
+    let active = true
+    void getApi()
+      .balance.schemes('key')
+      .then((list) => {
+        if (active) setSchemes(list)
+      })
+      .catch(() => {
+        if (active) setSchemes([])
+      })
+    return () => {
+      active = false
+    }
+  }, [open])
+
+  const selectedScheme = useMemo(
+    () => schemes.find((item) => item.id === queryValue.schemeId),
+    [schemes, queryValue.schemeId],
+  )
+  useEffect(() => {
+    if (!open || !selectedScheme || queryValue.script.trim()) return
+    setQueryValue((prev) =>
+      prev.schemeId === selectedScheme.id && !prev.script.trim()
+        ? { ...prev, script: selectedScheme.script }
+        : prev,
+    )
+  }, [open, selectedScheme, queryValue.script])
+  const needsAccessToken =
+    selectedScheme?.credentialRequirements.includes('accessToken') ||
+    queryValue.script.includes('{{accessToken}}')
+  const needsUserId =
+    selectedScheme?.credentialRequirements.includes('userId') ||
+    queryValue.script.includes('{{userId}}')
+
   const handleDraftTest = useCallback(
     async (input: QuerySectionTestInput): Promise<QueryTestResult> => {
-      const apiKey = String(draftKeyValue ?? '').trim()
+      const apiKeyValue = String(draftKeyValue ?? '').trim()
       const draft: QueryTestInput = {
         scope: 'key',
         baseUrl: currentProvider?.baseUrl ?? '',
         script: input.script,
-        // No accessToken/userId belongs in a per-key answer, and no provider
-        // fallback credential may be borrowed either — the backend refuses
-        // both on this scope.
       }
-      if (apiKey) draft.apiKey = apiKey
+      if (apiKeyValue) draft.apiKey = apiKeyValue
+      if (accessToken.trim()) draft.accessToken = accessToken.trim()
+      if (accountUserId.trim()) draft.userId = accountUserId.trim()
       return getApi().balance.testDraft(draft)
     },
     // The provider address shapes the same draft the editor holds.
-    [currentProvider?.baseUrl, draftKeyValue],
+    [currentProvider?.baseUrl, draftKeyValue, accessToken, accountUserId],
   )
 
   const initializedDraft = useRef('')
@@ -179,11 +216,21 @@ export default function KeyEditModal({
       // script text stays exactly as saved (A5).
       const script = source.usageScript || ''
       const effective = effectiveQuery(source.queryConfig, source.usageScript)
+      const resolvedSchemeId = source.queryConfig
+        ? source.queryConfig.schemeId
+        : script.trim()
+          ? 'custom'
+          : ''
       setQueryValue({
         enabled: effective?.enabled ?? false,
-        schemeId: source.queryConfig ? source.queryConfig.schemeId : script.trim() ? 'custom' : '',
+        schemeId: resolvedSchemeId,
         script,
       })
+      setAccessToken(source.accessToken ?? '')
+      setAccountUserId(source.accountUserId ?? '')
+      setCustomUsageScript(
+        source.customUsageScript ?? (resolvedSchemeId === 'custom' ? script : ''),
+      )
       setMapping(parseModelMapping(source.modelMapping))
       setClientConfigs(source.clientConfigs || {})
     } else {
@@ -202,11 +249,16 @@ export default function KeyEditModal({
       // The inherited seed is display only: the query stays off and nothing is
       // stored unless the user turns it on or writes their own text (D3).
       seededUsageScriptRef.current = defaults.usageScript
+      const seededSchemeId =
+        defaults.queryConfig?.schemeId ?? (defaults.usageScript.trim() ? 'custom' : '')
       setQueryValue({
-        enabled: false,
-        schemeId: defaults.usageScript.trim() ? 'custom' : '',
+        enabled: defaults.queryConfig?.enabled ?? false,
+        schemeId: seededSchemeId,
         script: defaults.usageScript,
       })
+      setAccessToken('')
+      setAccountUserId('')
+      setCustomUsageScript(defaults.usageScript)
       setMapping(defaults.mapping)
       setClientConfigs(defaults.clientConfigs)
     }
@@ -332,7 +384,12 @@ export default function KeyEditModal({
       }
       // Evaluated before saving, so a typo is caught here rather than on the
       // next refresh. Nothing is sent and no credential is involved.
-      const keyScript = queryValue.enabled ? queryValue.script.trim() : queryValue.script
+      const resolvedScript =
+        queryValue.script.trim() ||
+        (queryValue.schemeId && queryValue.schemeId !== 'custom'
+          ? (selectedScheme?.script.trim() ?? '')
+          : '')
+      const keyScript = queryValue.enabled ? resolvedScript : queryValue.script
       if (queryValue.enabled && !keyScript) {
         // Turning the query on without writing anything is a blocked state,
         // not a silently enabled empty query.
@@ -355,6 +412,8 @@ export default function KeyEditModal({
         !queryValue.enabled &&
         queryValue.script === seededUsageScriptRef.current
 
+      const trimmedCustomScript =
+        queryValue.schemeId === 'custom' ? keyScript.trim() : customUsageScript.trim()
       const serializedModelMapping = modelMappingValueForSave(mapping, mode !== 'create')
       await onSave({
         id: mode === 'edit' ? apiKey?.id : undefined,
@@ -369,6 +428,10 @@ export default function KeyEditModal({
           enabled: queryValue.enabled,
           schemeId: queryValue.schemeId || 'custom',
         },
+        accessToken: mode === 'edit' ? accessToken.trim() : accessToken.trim() || undefined,
+        accountUserId: mode === 'edit' ? accountUserId.trim() : accountUserId.trim() || undefined,
+        customUsageScript:
+          mode === 'edit' ? trimmedCustomScript : trimmedCustomScript || undefined,
         modelMapping: serializedModelMapping,
         clientConfigs,
       })
@@ -568,23 +631,40 @@ export default function KeyEditModal({
                   label: t('keys.quotaSection'),
                   children: (
                     <div className={styles.tabPane}>
-                      {/* A pre-config key whose script asks the account
-                          question is explained as a repair, never rewritten. */}
-                      {queryValue.enabled && isAccountShapedScript(queryValue.script) && (
-                        <Alert
-                          type='warning'
-                          showIcon
-                          title={t('keys.legacyAccountScriptHint')}
-                          className={styles.legacyQueryAlert}
-                        />
-                      )}
                       <QuerySettingsSection
                         scope='key'
                         value={queryValue}
                         onChange={setQueryValue}
+                        customScript={customUsageScript}
+                        onCustomScriptChange={setCustomUsageScript}
                         testVisible
                         onDraftTest={handleDraftTest}
                       />
+                      {needsAccessToken && (
+                        <Form.Item
+                          label={t('querySchemes.credentialAccessToken')}
+                          style={{ marginTop: 12, marginBottom: 8 }}
+                        >
+                          <Input.Password
+                            value={accessToken}
+                            onChange={(event) => setAccessToken(event.target.value)}
+                            placeholder={t('providers.tokenPlaceholder')}
+                            autoComplete='off'
+                          />
+                        </Form.Item>
+                      )}
+                      {needsUserId && (
+                        <Form.Item
+                          label={t('querySchemes.credentialUserId')}
+                          style={{ marginBottom: 8 }}
+                        >
+                          <Input
+                            value={accountUserId}
+                            onChange={(event) => setAccountUserId(event.target.value)}
+                            placeholder={t('providers.userIdPlaceholder')}
+                          />
+                        </Form.Item>
+                      )}
                     </div>
                   ),
                 },

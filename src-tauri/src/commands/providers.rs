@@ -257,6 +257,9 @@ pub async fn provider_model_catalog_preview(
         client_configs,
         usage_script: None,
         query_config: None,
+        access_token: None,
+        account_user_id: None,
+        custom_usage_script: None,
     };
     let (catalog_res, models_dev_res) = tokio::join!(
         crate::services::model_catalog::preview_catalog(
@@ -314,6 +317,9 @@ mod tests {
             model_mapping: None,
             client_configs: None,
             query_config: None,
+            access_token: None,
+            account_user_id: None,
+            custom_usage_script: None,
         }
     }
 
@@ -356,6 +362,24 @@ pub fn provider_model_catalog_save(
     // the provider catalog; sync failures are tracked independently.
     let _ = crate::commands::claude_desktop_config::refresh_taken_over_profile_after_key_edit(&db);
     Ok(saved)
+}
+
+pub fn provider_model_catalog_query_config_save_inner(
+    db: &Database,
+    provider_id: &str,
+    query_config: Option<&crate::models::ProviderModelQueryConfig>,
+) -> Result<Option<crate::models::ProviderModelQueryConfig>, String> {
+    db.provider_model_catalog_query_config_save(provider_id, query_config)
+}
+
+#[tauri::command]
+pub fn provider_model_catalog_query_config_save(
+    db: State<'_, Arc<Mutex<Database>>>,
+    provider_id: String,
+    query_config: Option<crate::models::ProviderModelQueryConfig>,
+) -> Result<Option<crate::models::ProviderModelQueryConfig>, String> {
+    let db = db.lock().map_err(|_| "Database lock failed")?;
+    provider_model_catalog_query_config_save_inner(&db, &provider_id, query_config.as_ref())
 }
 
 #[derive(serde::Deserialize)]
@@ -413,6 +437,20 @@ pub async fn provider_model_catalog_query_inner(
         crate::services::models_dev::fetch_index(proxy)
     );
     let snapshot = catalog_res?;
+    if let Ok(normalized_cfg) =
+        crate::shared_runtime::gateway_connection::normalize_config(Some(&input.connection_config))
+    {
+        let query_config = crate::models::ProviderModelQueryConfig {
+            api_key_id: Some(key.id.clone()),
+            base_url: normalized_cfg.base_url,
+            auth_scheme: normalized_cfg.auth_scheme,
+            user_agent: normalized_cfg.user_agent,
+        };
+        if let Ok(guard) = db.lock() {
+            let _ =
+                guard.provider_model_catalog_query_config_save(&provider.id, Some(&query_config));
+        }
+    }
     let override_pref = input
         .models_dev_provider_id
         .as_deref()
@@ -506,9 +544,9 @@ pub async fn models_dev_query_inner(
     )
     .await;
 
-    let recommended_provider_id = provider
-        .as_ref()
-        .and_then(|p| crate::services::models_dev::auto_recommended_provider_id(&fetch_res.index, p));
+    let recommended_provider_id = provider.as_ref().and_then(|p| {
+        crate::services::models_dev::auto_recommended_provider_id(&fetch_res.index, p)
+    });
 
     let effective_override = input
         .models_dev_provider_id
@@ -652,9 +690,5 @@ pub fn models_dev_provider_preference_save(
     models_dev_provider_id: Option<String>,
 ) -> Result<Option<String>, String> {
     let db = db.lock().map_err(|_| "Database lock failed")?;
-    models_dev_provider_preference_save_inner(
-        &db,
-        &provider_id,
-        models_dev_provider_id.as_deref(),
-    )
+    models_dev_provider_preference_save_inner(&db, &provider_id, models_dev_provider_id.as_deref())
 }

@@ -155,6 +155,7 @@ fn setup_provider_with_mapping(
             usage_headers: None,
             model_mapping: model_mapping.map(|s| s.to_string()),
             client_configs: None,
+            ..Default::default()
         })
         .expect("create api key");
 

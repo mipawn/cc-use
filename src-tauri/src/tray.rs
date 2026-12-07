@@ -697,6 +697,9 @@ mod tests {
             last_usage_checked_at: None,
             model_mapping: None,
             client_configs: None,
+            access_token: None,
+            account_user_id: None,
+            custom_usage_script: None,
         }
     }
 

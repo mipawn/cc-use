@@ -1,6 +1,6 @@
 import { runInNewContext } from 'node:vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { effectiveQuery, providerQueryMissingCredential } from '../utils/accountQuery'
+import { effectiveQuery } from '../utils/accountQuery'
 import { createFixtureApi } from './fixtureApi'
 import { parseScenario, scenarios, type FixtureScenario } from './fixtureSupport'
 
@@ -96,6 +96,7 @@ describe('strict local fixture API', () => {
       expect(await api.apiKey.retiredMappingReport()).toEqual([])
       expect(await api.balance.schemes('key')).toEqual([
         expect.objectContaining({ id: 'fixture-key', scope: 'key' }),
+        expect.objectContaining({ id: 'fixture-account', scope: 'key' }),
       ])
       expect((await api.provider.getModelCatalog('provider-usd')).models.length).toBeGreaterThan(0)
       expect(await api.userAgent.list()).toEqual(['cc-use-fixture'])
@@ -511,33 +512,15 @@ describe('strict local fixture API', () => {
       const { api, diagnostics } = fixture(scenario)
       const providers = await api.provider.list()
       const keys = (await Promise.all(providers.map((p) => api.apiKey.list(p.id)))).flat()
-      const accountQueries = providers.filter(
-        (p) => effectiveQuery(p.queryConfig, p.walletBalanceScript)?.enabled,
-      )
       const keyQueries = keys.filter((k) => effectiveQuery(k.queryConfig, k.usageScript)?.enabled)
-      expect(accountQueries).toHaveLength(1)
-      expect(keyQueries).toHaveLength(1)
+      expect(keyQueries.length).toBeGreaterThanOrEqual(2)
 
-      for (const provider of accountQueries) {
-        const scheme = (await api.balance.schemes('account')).find(
-          (s) => s.id === provider.queryConfig?.schemeId,
-        )
-        expect(scheme).toBeDefined()
-        expect(provider.walletBalanceScript?.trim()).toBeTruthy()
-        expect(provider.walletBalanceScript).toBe(scheme?.script)
-        expect(providerQueryMissingCredential(provider, keys)).toBeNull()
-        await api.balance.checkScript(provider.walletBalanceScript!, provider.baseUrl)
+      for (const provider of providers) {
         const saved = await api.provider.update({
           id: provider.id,
-          name: 'Edited account name only',
-          walletBalanceScript: provider.walletBalanceScript!,
-          queryConfig: provider.queryConfig!,
+          name: `Edited ${provider.id}`,
         })
-        expect(saved).toMatchObject({
-          name: 'Edited account name only',
-          queryConfig: provider.queryConfig,
-          walletBalanceScript: provider.walletBalanceScript,
-        })
+        expect(saved.name).toBe(`Edited ${provider.id}`)
       }
       for (const key of keyQueries) {
         const scheme = (await api.balance.schemes('key')).find(
@@ -567,10 +550,6 @@ describe('strict local fixture API', () => {
           error: expect.any(String),
           usage: keyQueries[0].cachedUsage,
         })
-        expect((await api.balance.refresh('provider-account')).error).toEqual(expect.any(String))
-        expect((await api.provider.get('provider-account'))?.cachedUsage).toEqual(
-          accountQueries[0].cachedUsage,
-        )
       }
       if (scenario === 'partial') {
         expect((await api.desktopConnection.state('codex')).syncFailure?.source).toBe('key_edit')
@@ -587,36 +566,41 @@ describe('strict local fixture API', () => {
     for (const scheme of schemes) {
       // Evaluate only bundled synthetic text, in a VM with no I/O capabilities.
       const definition = runInNewContext(scheme.script, {}, { timeout: 100 })
-      const credential = scheme.scope === 'key' ? 'apiKey' : 'accessToken'
+      const scriptScope = scheme.id === 'fixture-key' ? 'key' : 'account'
+      const credential = scriptScope === 'key' ? 'apiKey' : 'accessToken'
       expect(definition.request).toEqual({
-        url: `https://query.fixture.invalid/${scheme.scope}`,
+        url: `https://query.fixture.invalid/${scriptScope}`,
         method: 'GET',
         headers: { Authorization: `Bearer {{${credential}}}` },
       })
       expect(typeof definition.extractor).toBe('function')
       const usage = { unit: 'USD', remaining: 71.75 }
       expect(definition.extractor(usage)).toEqual(usage)
-      expect(scheme.credentialRequirements).toEqual([credential])
-      expect(scheme.supportsWindows).toBe(scheme.scope === 'account')
+      expect(scheme.credentialRequirements).toEqual(
+        scriptScope === 'key' ? ['apiKey'] : ['accessToken', 'userId'],
+      )
+      expect(scheme.supportsWindows).toBe(scriptScope === 'account')
     }
     const original = schemes[0].script
     schemes[0].script = 'outside mutation'
     expect((await api.balance.schemes())[0].script).toBe(original)
   })
 
-  it('includes multi-window account quotas, unknown/stale snapshots and query failures', async () => {
+  it('includes multi-window key quotas, unknown/stale snapshots and query failures', async () => {
     const { api } = fixture('stale')
-    const account = await api.provider.get('provider-account')
-    expect(account?.queryScope).toBe('account')
-    expect(account?.cachedUsage?.windows).toHaveLength(3)
-    expect(account?.lastBalanceCheckedAt).toBe(
+    const accountProvider = await api.provider.get('provider-account')
+    expect(accountProvider?.queryScope).toBe('key')
+    const accountKey = (await api.apiKey.list('provider-account')).find(
+      (k) => k.id === 'key-account',
+    )
+    expect(accountKey?.cachedUsage?.windows).toHaveLength(3)
+    expect(accountKey?.lastUsageCheckedAt).toBe(
       new Date(now.getTime() - 5 * 86_400_000).toISOString().slice(0, 19).replace('T', ' '),
     )
     expect(
       (await api.apiKey.list('provider-tokens')).find((key) => key.id === 'key-unknown')
         ?.cachedUsage,
     ).toBeNull()
-    await expect(api.keyUsage.refresh('key-account')).rejects.toThrow('belongs to the account')
     expect((await fixture('quotaError').api.keyUsage.refresh('key-usd')).error).toContain(
       'previous cache retained',
     )

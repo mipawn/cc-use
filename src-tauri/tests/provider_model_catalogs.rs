@@ -1,11 +1,11 @@
 mod support;
 use cc_use_lib::commands::providers::{
     models_dev_enrich_inner, models_dev_provider_preference_save_inner, models_dev_query_inner,
-    provider_model_catalog_query_inner, ModelsDevEnrichInput, ModelsDevQueryInput,
-    ProviderModelCatalogQueryInput,
+    provider_model_catalog_query_config_save_inner, provider_model_catalog_query_inner,
+    ModelsDevEnrichInput, ModelsDevQueryInput, ProviderModelCatalogQueryInput,
 };
 use cc_use_lib::db::Database;
-use cc_use_lib::models::GatewayConnectionConfig;
+use cc_use_lib::models::{GatewayConnectionConfig, ProviderModelQueryConfig};
 use cc_use_lib::shared_runtime::model_mapping::ClientModel;
 use std::sync::{Arc, Mutex};
 use support::TempDb;
@@ -161,6 +161,14 @@ async fn independent_query_uses_saved_credentials_and_explicit_connection_withou
             .revision,
         0
     );
+    let saved_cfg = db
+        .provider_model_catalog_get(&provider.id)
+        .unwrap()
+        .query_config
+        .expect("successful query persists queryConfig without advancing revision");
+    assert_eq!(saved_cfg.api_key_id.as_deref(), Some(key.id.as_str()));
+    assert_eq!(saved_cfg.auth_scheme, "x-api-key");
+    assert_eq!(saved_cfg.user_agent.as_deref(), Some("independent/1"));
     task.abort();
 }
 
@@ -222,4 +230,70 @@ async fn models_dev_preference_enrich_and_query_round_trip() {
             None
         );
     }
+}
+
+#[test]
+fn query_config_and_model_api_protocol_persist_across_catalog_saves() {
+    let fixture = TempDb::new();
+    let provider = support::create_provider(&fixture.db, "Catalog Meta", "custom");
+    let key = support::create_api_key(&fixture.db, &provider.id, "claude_code");
+
+    let saved_cfg = provider_model_catalog_query_config_save_inner(
+        &fixture.db,
+        &provider.id,
+        Some(&ProviderModelQueryConfig {
+            api_key_id: Some(format!("  {}  ", key.id)),
+            base_url: Some("  https://relay.example.com/v1/  ".to_string()),
+            auth_scheme: "x-goog-api-key".to_string(),
+            user_agent: Some("  gemini-cli/1.0  ".to_string()),
+        }),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(saved_cfg.api_key_id.as_deref(), Some(key.id.as_str()));
+    assert_eq!(
+        saved_cfg.base_url.as_deref(),
+        Some("https://relay.example.com/v1")
+    );
+    assert_eq!(saved_cfg.auth_scheme, "x-goog-api-key");
+    assert_eq!(saved_cfg.user_agent.as_deref(), Some("gemini-cli/1.0"));
+
+    // Query config save alone keeps revision == 0
+    assert_eq!(
+        fixture
+            .db
+            .provider_model_catalog_get(&provider.id)
+            .unwrap()
+            .revision,
+        0
+    );
+
+    // Saving catalog models normalizes `api` and preserves `query_config`
+    let saved = fixture
+        .db
+        .provider_model_catalog_save(
+            &provider.id,
+            &[
+                ClientModel {
+                    id: "gemini-2.5-pro".to_string(),
+                    display_name: "Gemini 2.5 Pro".to_string(),
+                    api: Some("  GOOGLE-GENERATIVE-AI ".to_string()),
+                    ..Default::default()
+                },
+                ClientModel {
+                    id: "unknown-proto-model".to_string(),
+                    display_name: "Unknown Proto".to_string(),
+                    api: Some("invalid-protocol".to_string()),
+                    ..Default::default()
+                },
+            ],
+            0,
+        )
+        .unwrap();
+    assert_eq!(saved.models[0].api.as_deref(), Some("google-generative-ai"));
+    assert_eq!(saved.models[1].api, None);
+    assert_eq!(saved.query_config, Some(saved_cfg.clone()));
+
+    let reloaded = fixture.db.provider_model_catalog_get(&provider.id).unwrap();
+    assert_eq!(reloaded.query_config, Some(saved_cfg));
 }

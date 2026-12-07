@@ -201,36 +201,6 @@ fn ensure_query_credentials(request: &ScriptRequest) -> Result<(), String> {
     Ok(())
 }
 
-/// The key-scope wording of the same check.
-///
-/// A key quota runs on that key's value only: `{{accessToken}}` /
-/// `{{userId}}` name account credentials the key scope must not borrow, so
-/// the message states the boundary instead of asking for an account token
-/// that would teach the wrong fix.
-pub(super) fn ensure_key_query_credentials(request: &ScriptRequest) -> Result<(), String> {
-    for (placeholder, message) in [
-        ("{{apiKey}}", "请先填写或保存当前 API 密钥"),
-        (
-            "{{accessToken}}",
-            "{{accessToken}} 是账户令牌；密钥额度只来自当前密钥，请改用 {{apiKey}}",
-        ),
-        (
-            "{{userId}}",
-            "{{userId}} 是账户用户 ID；密钥额度只来自当前密钥",
-        ),
-    ] {
-        if request.url.contains(placeholder)
-            || request
-                .headers
-                .values()
-                .any(|value| value.contains(placeholder))
-        {
-            return Err(message.to_string());
-        }
-    }
-    Ok(())
-}
-
 /// The "query is configured but switched off" envelope.
 ///
 /// Distinct from `not_configured()`: here the scheme and the script are

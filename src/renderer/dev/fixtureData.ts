@@ -44,8 +44,17 @@ export const fixtureModels: ClientModel[] = [
     supportsImage: true,
     supportsReasoning: true,
     reasoningEfforts: ['low', 'medium', 'high'],
+    api: 'anthropic-messages',
   },
-  { id: 'gpt-fixture', displayName: 'GPT · fixture' },
+  { id: 'gpt-fixture', displayName: 'GPT · fixture', api: 'openai-responses' },
+  {
+    id: 'gemini-2.5-pro',
+    displayName: 'Gemini 2.5 Pro · fixture',
+    contextWindow: 1_048_576,
+    maxOutputTokens: 65_536,
+    supportsImage: true,
+    api: 'google-generative-ai',
+  },
   { id: 'grok-fixture', displayName: 'Grok · fixture' },
 ]
 export function makeProvider(id: string, name: string, extra: Partial<Provider> = {}): Provider {
@@ -106,6 +115,9 @@ export function makeKey(
     usageHeaders: null,
     usageScript: null,
     queryConfig: null,
+    accessToken: null,
+    accountUserId: null,
+    customUsageScript: null,
     cachedUsage: null,
     lastUsageCheckedAt: null,
     modelMapping: null,
@@ -153,26 +165,9 @@ export function seedFixture(scenario: FixtureScenario, now: Date) {
   const quotaStamp = scenario === 'stale' ? stale : stamp
   const providers: Provider[] = [
     makeProvider('provider-usd', 'Aurora · USD 密钥额度', { sortOrder: 0 }),
-    makeProvider('provider-account', '共享账户 · CNY 多窗口', {
-      queryScope: 'account',
+    makeProvider('provider-account', 'OpenCode · CNY 多窗口', {
+      queryScope: 'key',
       sortOrder: 1,
-      walletBalanceType: 'custom',
-      walletBalanceScript: fixtureQueryScripts.account,
-      token: 'fixture-not-a-secret-account-token',
-      cachedWalletBalance: 128.5,
-      cachedWalletBalanceCurrency: 'CNY',
-      lastBalanceCheckedAt: quotaStamp,
-      queryConfig: { enabled: true, schemeId: 'fixture-account' },
-      cachedUsage: {
-        unit: 'CNY',
-        remaining: 128.5,
-        windows: [
-          { id: '5h', label: '5 hours', usedPercent: 63, resetsAt: stamp, status: 'active' },
-          { id: 'week', label: 'Weekly', usedPercent: 22, resetsAt: null, status: 'active' },
-          { id: 'month', label: 'Monthly', usedPercent: null, resetsAt: null, status: null },
-        ],
-      },
-      lastUsageCheckedAt: quotaStamp,
     }),
     makeProvider(
       'provider-tokens',
@@ -203,7 +198,23 @@ export function seedFixture(scenario: FixtureScenario, now: Date) {
         },
       }),
     }),
-    makeKey('key-account', 'provider-account', '共享账户额度（非独立额度）'),
+    makeKey('key-account', 'provider-account', '多窗口周期额度', {
+      usageType: 'custom',
+      usageScript: fixtureQueryScripts.account,
+      queryConfig: { enabled: true, schemeId: 'fixture-account' },
+      accessToken: 'fixture-not-a-secret-account-token',
+      accountUserId: 'fixture-user-101',
+      cachedUsage: {
+        unit: 'CNY',
+        remaining: 128.5,
+        windows: [
+          { id: '5h', label: '5 hours', usedPercent: 63, resetsAt: stamp, status: 'active' },
+          { id: 'week', label: 'Weekly', usedPercent: 22, resetsAt: null, status: 'active' },
+          { id: 'month', label: 'Monthly', usedPercent: null, resetsAt: null, status: null },
+        ],
+      },
+      lastUsageCheckedAt: quotaStamp,
+    }),
     makeKey('key-tokens', 'provider-tokens', 'Token 包', {
       cachedUsage: { unit: 'tokens', total: 1_000_000, used: 450_000, remaining: 550_000 },
       lastUsageCheckedAt: quotaStamp,
@@ -256,7 +267,7 @@ export function seedFixture(scenario: FixtureScenario, now: Date) {
       isActive: true,
       createdAt: stamp,
       lastSeenAt: stamp,
-      connectionConfig: { authScheme: 'bearer', baseUrl: null, userAgent: 'fixture-gateway' },
+      connectionConfig: { authScheme: 'auto', baseUrl: null, userAgent: 'fixture-gateway' },
     },
   ]
   // Today spans multiple pages; the remaining rows populate two years of heatmaps.

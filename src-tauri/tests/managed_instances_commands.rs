@@ -180,6 +180,7 @@ fn assignment_rejects_an_exhausted_key() {
             last_usage_checked_at: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
     create_proxy_session(

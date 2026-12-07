@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 const SENSITIVE_HEADERS: &[&str] = &[
     "authorization",
     "x-api-key",
+    "x-goog-api-key",
     "api-key",
     "proxy-authorization",
     "x-cc-use-session-token",
@@ -66,6 +67,7 @@ fn desensitize_json_secret_fields(value: &mut serde_json::Value) {
                         | "refresh_token"
                         | "authorization"
                         | "x-api-key"
+                        | "x-goog-api-key"
                 ) {
                     if !val.is_null() {
                         *val = serde_json::Value::String("<redacted>".to_string());

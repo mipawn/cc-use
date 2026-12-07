@@ -281,6 +281,7 @@ fn seed(db: &Database, cli_type: &str) -> Fixture {
             usage_headers: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .expect("create api key")
     };

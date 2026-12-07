@@ -98,6 +98,7 @@ fn create_gateway_key(db: &Database, provider_id: &str, value: &str) -> cc_use_l
         usage_headers: None,
         model_mapping: None,
         client_configs: None,
+        ..Default::default()
     })
     .expect("create api key")
 }
@@ -952,10 +953,10 @@ fn gateway_connection_config_defaults_replace_and_clear() {
     let provider = support::create_provider(&fixture.db, "p", "custom");
     let key = support::create_api_key(&fixture.db, &provider.id, "claude_code");
 
-    // Omitted on create → creation default, not an absent object.
+    // Omitted on create → creation default (`auto`), not an absent object.
     let gateway =
         gateway_create_inner(&fixture.db, "default", &provider.id, &key.id, None).unwrap();
-    assert_eq!(gateway.connection_config.auth_scheme, "bearer");
+    assert_eq!(gateway.connection_config.auth_scheme, "auto");
     assert!(gateway.connection_config.base_url.is_none());
     assert!(gateway.connection_config.user_agent.is_none());
 
@@ -2342,5 +2343,81 @@ fn legacy_gateway_schema_gains_policy_and_provider_inventory_without_rewriting_b
             "sk-test"
         );
     }
+    remove_temp_db(&path);
+}
+
+#[tokio::test]
+async fn gateway_auto_auth_routes_gemini_anthropic_and_openai_protocols() {
+    let (gemini_port, gemini_captured) = start_capture_upstream(
+        "/v1beta/models/gemini-2.5-pro:generateContent",
+        "POST",
+        r#"{"modelVersion":"gemini-2.5-pro","candidates":[{"content":{"role":"model","parts":[{"text":"On branch feat/quota"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":120,"cachedContentTokenCount":20,"candidatesTokenCount":30}}"#,
+    )
+    .await;
+    let (db, path) = open_temp_db();
+    let provider = create_provider_at(&db, &format!("http://127.0.0.1:{gemini_port}/v1"));
+    seed_catalog(&db, &provider.id, &["gemini-2.5-pro"]);
+    let key = create_gateway_key(&db, &provider.id, "sk-upstream-gem");
+    let gateway = gateway_create_inner(&db, "auto-gw", &provider.id, &key.id, None).unwrap();
+    assert_eq!(gateway.connection_config.auth_scheme, "auto");
+    let state = build_proxy_state(db);
+
+    // 1. Gemini discovery on /v1beta/models via x-goog-api-key
+    let disc_req = Request::builder()
+        .method("GET")
+        .uri("/v1beta/models")
+        .header("x-goog-api-key", gateway.session_token.clone())
+        .body(Body::empty())
+        .unwrap();
+    let disc_resp = proxy_handler(AxumState(state.clone()), disc_req)
+        .await
+        .unwrap();
+    assert_eq!(disc_resp.status(), StatusCode::OK);
+    let disc_bytes = axum::body::to_bytes(disc_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let disc_json: serde_json::Value = serde_json::from_slice(&disc_bytes).unwrap();
+    assert_eq!(
+        disc_json["models"][0]["name"].as_str(),
+        Some("models/gemini-2.5-pro")
+    );
+
+    // 2. Gemini ?key=session-... POST on /v1beta/models/...:generateContent strips ?key= and sends x-goog-api-key upstream
+    let gem_req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/v1beta/models/gemini-2.5-pro:generateContent?key={}",
+            gateway.session_token
+        ))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"contents":[{"role":"user","parts":[{"text":"Summarize recent commits on this repo branch"}]}]}"#,
+        ))
+        .unwrap();
+    let gem_resp = proxy_handler(AxumState(state.clone()), gem_req)
+        .await
+        .unwrap();
+    assert_eq!(gem_resp.status(), StatusCode::OK);
+    let cap = gemini_captured.lock().unwrap();
+    assert_eq!(
+        cap.headers.get("x-goog-api-key").map(String::as_str),
+        Some("sk-upstream-gem")
+    );
+    assert!(cap.headers.get("authorization").is_none());
+    drop(cap);
+
+    // 3. Disallowed Gemini model is rejected against provider catalog
+    let bad_gem_req = Request::builder()
+        .method("POST")
+        .uri("/v1beta/models/gemini-2.5-flash:generateContent")
+        .header("x-goog-api-key", gateway.session_token.clone())
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"contents":[]}"#))
+        .unwrap();
+    let bad_gem_resp = proxy_handler(AxumState(state), bad_gem_req)
+        .await
+        .unwrap_err();
+    assert_eq!(bad_gem_resp.status(), StatusCode::FORBIDDEN);
+
     remove_temp_db(&path);
 }

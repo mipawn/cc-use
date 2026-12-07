@@ -31,10 +31,68 @@ pub fn is_discovery_path(path: &str) -> bool {
         path,
         "/models"
             | "/v1/models"
+            | "/v1beta/models"
+            | "/v1alpha/models"
             | "/claude/v1/models"
             | "/openai/v1/models"
             | "/claude-desktop/v1/models"
     )
+}
+
+pub fn is_gemini_discovery_path(path: &str) -> bool {
+    matches!(path, "/v1beta/models" | "/v1alpha/models")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayProtocol {
+    OpenAiChat,
+    OpenAiResponses,
+    OpenAiOther,
+    AnthropicMessages,
+    GeminiGenerateContent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GeminiPathInfo<'a> {
+    pub model_id: &'a str,
+    pub action: &'a str,
+}
+
+pub fn parse_gemini_inference_path(path: &str) -> Option<GeminiPathInfo<'_>> {
+    if path.contains("//") || path.contains('%') || path.contains('\\') || path.contains("..") {
+        return None;
+    }
+    let models_tail = path
+        .strip_prefix("/v1beta/models/")
+        .or_else(|| path.strip_prefix("/v1alpha/models/"))
+        .or_else(|| path.strip_prefix("/models/"))?;
+    let (model_id, action) = models_tail.rsplit_once(':')?;
+    if !matches!(
+        action,
+        "generateContent" | "streamGenerateContent" | "countTokens"
+    ) {
+        return None;
+    }
+    if model_id.contains('/') || !valid_model_id(model_id) {
+        return None;
+    }
+    Some(GeminiPathInfo { model_id, action })
+}
+
+pub fn classify_gateway_protocol(path: &str) -> Option<GatewayProtocol> {
+    if parse_gemini_inference_path(path).is_some() {
+        return Some(GatewayProtocol::GeminiGenerateContent);
+    }
+    let canonical = canonical_inference_path(path)?;
+    if canonical.ends_with("/responses") || canonical.ends_with("/responses/compact") {
+        Some(GatewayProtocol::OpenAiResponses)
+    } else if canonical.ends_with("/messages") || canonical.ends_with("/messages/count_tokens") {
+        Some(GatewayProtocol::AnthropicMessages)
+    } else if canonical.ends_with("/chat/completions") {
+        Some(GatewayProtocol::OpenAiChat)
+    } else {
+        Some(GatewayProtocol::OpenAiOther)
+    }
 }
 
 /// Recognized client path aliases resolve to the very same standard endpoint
@@ -117,7 +175,20 @@ pub fn validate_gateway_envelope(
             "Gateway model must be specified only in the JSON body",
         ));
     }
-    if *method != Method::POST || canonical_inference_path(path).is_none() {
+    if *method != Method::POST {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Endpoint cannot be verified against the provider model catalog",
+        ));
+    }
+    if let Some(gemini) = parse_gemini_inference_path(path) {
+        if !allowed_model_ids.iter().any(|id| id == gemini.model_id) {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "Model is not in the provider model catalog",
+            ));
+        }
+    } else if canonical_inference_path(path).is_none() {
         return Err((
             StatusCode::FORBIDDEN,
             "Endpoint cannot be verified against the provider model catalog",
@@ -190,6 +261,29 @@ pub fn validate_gateway_body(allowed_model_ids: &[String], body: &[u8]) -> Resul
         ));
     }
     Ok(())
+}
+
+/// Validate a gateway JSON inference body according to the request path.
+/// Gemini requests carry the model ID in the URL path (validated by
+/// `validate_gateway_envelope`), so they require a JSON object body without
+/// demanding a top-level `"model"` field.
+pub fn validate_gateway_body_for_path(
+    path: &str,
+    allowed_model_ids: &[String],
+    body: &[u8],
+) -> Result<(), PolicyError> {
+    if parse_gemini_inference_path(path).is_some() {
+        serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(body).map_err(
+            |_| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    "Gateway inference requests require a JSON object body",
+                )
+            },
+        )?;
+        return Ok(());
+    }
+    validate_gateway_body(allowed_model_ids, body)
 }
 
 /// Inspect a WebSocket text frame relayed through a gateway. Non-JSON frames or
@@ -299,6 +393,8 @@ mod tests {
         for path in [
             "/models",
             "/v1/models",
+            "/v1beta/models",
+            "/v1alpha/models",
             "/claude/v1/models",
             "/openai/v1/models",
             "/claude-desktop/v1/models",
@@ -307,6 +403,48 @@ mod tests {
         }
         assert!(!is_discovery_path("/v1/messages"));
         assert!(!is_discovery_path("/v1/models/gpt-5"));
+        assert!(is_gemini_discovery_path("/v1beta/models"));
+        assert!(!is_gemini_discovery_path("/v1/models"));
+    }
+
+    #[test]
+    fn gemini_paths_validate_catalog_model_and_body_without_top_level_model() {
+        assert_eq!(
+            parse_gemini_inference_path("/v1beta/models/gemini-2.5-pro:generateContent"),
+            Some(GeminiPathInfo {
+                model_id: "gemini-2.5-pro",
+                action: "generateContent"
+            })
+        );
+        assert_eq!(
+            classify_gateway_protocol("/v1beta/models/gemini-2.5-pro:streamGenerateContent"),
+            Some(GatewayProtocol::GeminiGenerateContent)
+        );
+
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", HeaderValue::from_static("application/json"));
+        let allowed = vec!["gemini-2.5-pro".to_string()];
+
+        assert!(validate_gateway_envelope(
+            &Method::POST,
+            "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse&key=session-abc",
+            &headers,
+            &allowed
+        )
+        .is_ok());
+        assert!(validate_gateway_envelope(
+            &Method::POST,
+            "/v1beta/models/gemini-2.5-flash:generateContent",
+            &headers,
+            &allowed
+        )
+        .is_err());
+        assert!(validate_gateway_body_for_path(
+            "/v1beta/models/gemini-2.5-pro:generateContent",
+            &allowed,
+            br#"{"contents":[{"role":"user","parts":[{"text":"Check git branch"}]}]}"#
+        )
+        .is_ok());
     }
 
     #[test]

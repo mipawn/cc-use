@@ -77,6 +77,7 @@ pub fn create_api_key(db: &Database, provider_id: &str, cli_type: &str) -> ApiKe
         usage_headers: None,
         model_mapping: None,
         client_configs: None,
+        ..Default::default()
     })
     .expect("create api key")
 }

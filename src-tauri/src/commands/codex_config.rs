@@ -1098,6 +1098,7 @@ pub async fn codex_config_apply_with_profile_inner(
                 supports_image: meta.supports_image,
                 supports_reasoning: meta.supports_reasoning,
                 reasoning_efforts: meta.reasoning_efforts,
+                api: meta.api,
             })
         })
         .collect::<Vec<_>>();
@@ -1277,16 +1278,31 @@ mod tests {
             max_output_tokens: Some(128_000),
             supports_image: Some(true),
             supports_reasoning: Some(true),
-            reasoning_efforts: Some(vec!["low".into(), "medium".into(), "high".into(), "max".into()]),
+            reasoning_efforts: Some(vec![
+                "low".into(),
+                "medium".into(),
+                "high".into(),
+                "max".into(),
+            ]),
+            api: None,
         }];
         let catalog = build_configured_codex_catalog("OpenAI", &models).unwrap();
         let json: serde_json::Value = serde_json::from_str(&catalog).unwrap();
         let entry = &json["models"][0];
         assert_eq!(entry["context_window"], 400_000);
         assert_eq!(entry["max_context_window"], 400_000);
-        assert_eq!(entry["input_modalities"], serde_json::json!(["text", "image"]));
+        assert_eq!(
+            entry["input_modalities"],
+            serde_json::json!(["text", "image"])
+        );
         assert_eq!(entry["default_reasoning_level"], "high");
-        assert_eq!(entry["supported_reasoning_levels"].as_array().unwrap().len(), 4);
+        assert_eq!(
+            entry["supported_reasoning_levels"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
     }
 
     #[test]

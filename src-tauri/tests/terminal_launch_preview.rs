@@ -40,6 +40,7 @@ fn merges_global_key_and_runtime_for_claude_preview() {
             usage_headers: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -94,6 +95,7 @@ fn claude_preview_injects_local_auto_mode_classifier_env_when_opted_in() {
                 .to_string(),
             ),
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -276,6 +278,7 @@ fn overlay_null_unsets_inherited_env_and_stringifies_values() {
             usage_headers: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -325,6 +328,7 @@ fn project_preview_returns_project_prelaunch_command_and_keeps_it_out_of_env() {
             usage_headers: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -383,6 +387,7 @@ fn claude_preview_sets_gateway_discovery_based_on_extra_provider_catalog_models(
             usage_headers: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
 

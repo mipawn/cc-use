@@ -20,23 +20,27 @@ use axum::http::header::{HeaderMap, HeaderName, HeaderValue, USER_AGENT};
 pub const INVALID_BASE_URL: &str =
     "Gateway Base URL must be an absolute http(s) URL with a host and without credentials, query or fragment";
 pub const INVALID_AUTH_SCHEME: &str =
-    "Gateway authentication scheme must be bearer, x-api-key or none";
+    "Gateway authentication scheme must be auto, bearer, x-api-key, x-goog-api-key or none";
 pub const INVALID_STORED_CONFIG: &str = "The stored gateway connection configuration is invalid";
 
 /// Authentication explicitly chosen by the gateway. Never guessed from the
 /// model, the path or a client-typed API key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GatewayAuthScheme {
+    Auto,
     Bearer,
     XApiKey,
+    XGoogApiKey,
     None,
 }
 
 impl GatewayAuthScheme {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
             "bearer" => Some(Self::Bearer),
             "x-api-key" => Some(Self::XApiKey),
+            "x-goog-api-key" => Some(Self::XGoogApiKey),
             "none" => Some(Self::None),
             _ => None,
         }
@@ -44,8 +48,10 @@ impl GatewayAuthScheme {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Auto => "auto",
             Self::Bearer => "bearer",
             Self::XApiKey => "x-api-key",
+            Self::XGoogApiKey => "x-goog-api-key",
             Self::None => "none",
         }
     }
@@ -95,9 +101,9 @@ pub fn normalize_config(
     };
     let auth_scheme = match config
         .map(|value| value.auth_scheme.trim())
-        .unwrap_or("bearer")
+        .unwrap_or("auto")
     {
-        "" => GatewayAuthScheme::Bearer,
+        "" => GatewayAuthScheme::Auto,
         raw => GatewayAuthScheme::parse(raw).ok_or_else(|| INVALID_AUTH_SCHEME.to_string())?,
     };
     let user_agent = user_agent::validate(config.and_then(|value| value.user_agent.as_deref()))?;
@@ -216,25 +222,73 @@ pub fn join_upstream_path(base_url: &str, request_path: &str) -> Result<String, 
         .split_once('?')
         .map_or((request_path, None), |(path, query)| (path, Some(query)));
     let mut parsed = url::Url::parse(&base_url).map_err(|_| INVALID_BASE_URL.to_string())?;
-    let base_path = parsed.path().trim_end_matches('/').to_string();
+    let mut base_path = parsed.path().trim_end_matches('/').to_string();
     let client_path = path.trim_start_matches('/');
     let base_has_v1 = base_path == "/v1" || base_path.ends_with("/v1");
-    let client_has_v1 = client_path == "v1" || client_path.starts_with("v1/");
 
-    let relative = if client_has_v1 {
+    let gemini_client_ver = ["v1beta", "v1alpha"]
+        .into_iter()
+        .find(|ver| client_path == *ver || client_path.starts_with(&format!("{ver}/")));
+
+    let is_bare_gemini_inference = client_path.starts_with("models/")
+        && client_path.rsplit_once(':').is_some_and(|(model, action)| {
+            !model.strip_prefix("models/").unwrap_or("").is_empty()
+                && !model.strip_prefix("models/").unwrap_or("").contains('/')
+                && matches!(
+                    action,
+                    "generateContent" | "streamGenerateContent" | "countTokens"
+                )
+        });
+
+    let relative = if let Some(ver) = gemini_client_ver {
         if base_has_v1 {
-            // Both carry /v1: keep exactly one.
+            base_path = base_path
+                .strip_suffix("/v1")
+                .unwrap_or(&base_path)
+                .to_string();
+        }
+        let ver_suffix = format!("/{ver}");
+        if base_path == ver_suffix || base_path.ends_with(&ver_suffix) {
             client_path
-                .strip_prefix("v1")
+                .strip_prefix(ver)
                 .map(str::to_string)
                 .unwrap_or_default()
         } else {
             format!("/{client_path}")
         }
-    } else if base_has_v1 {
-        format!("/{client_path}")
+    } else if is_bare_gemini_inference {
+        let base_has_gemini_ver = base_path == "/v1beta"
+            || base_path.ends_with("/v1beta")
+            || base_path == "/v1alpha"
+            || base_path.ends_with("/v1alpha");
+        if base_has_gemini_ver {
+            format!("/{client_path}")
+        } else {
+            if base_has_v1 {
+                base_path = base_path
+                    .strip_suffix("/v1")
+                    .unwrap_or(&base_path)
+                    .to_string();
+            }
+            format!("/v1beta/{client_path}")
+        }
     } else {
-        format!("/v1/{client_path}")
+        let client_has_v1 = client_path == "v1" || client_path.starts_with("v1/");
+        if client_has_v1 {
+            if base_has_v1 {
+                // Both carry /v1: keep exactly one.
+                client_path
+                    .strip_prefix("v1")
+                    .map(str::to_string)
+                    .unwrap_or_default()
+            } else {
+                format!("/{client_path}")
+            }
+        } else if base_has_v1 {
+            format!("/{client_path}")
+        } else {
+            format!("/v1/{client_path}")
+        }
     };
 
     let full_path = if relative.is_empty() {
@@ -290,6 +344,7 @@ pub fn strip_hop_by_hop_headers(headers: &mut HeaderMap) {
 const PROTECTED_HEADERS: &[&str] = &[
     "authorization",
     "x-api-key",
+    "x-goog-api-key",
     "proxy-authorization",
     "host",
     "content-length",
@@ -326,6 +381,24 @@ pub fn build_headers(
     traffic: GatewayTraffic,
     fallback_user_agent: Option<&str>,
 ) -> Result<HeaderMap, String> {
+    build_headers_with_style(
+        inbound,
+        provider,
+        connection,
+        traffic,
+        fallback_user_agent,
+        None,
+    )
+}
+
+pub fn build_headers_with_style(
+    inbound: Option<&HeaderMap>,
+    provider: &Provider,
+    connection: &GatewayConnection,
+    traffic: GatewayTraffic,
+    fallback_user_agent: Option<&str>,
+    inbound_style: Option<crate::shared_runtime::InboundAuthStyle>,
+) -> Result<HeaderMap, String> {
     let mut headers = inbound.cloned().unwrap_or_default();
     strip_hop_by_hop_headers(&mut headers);
     for name in PROTECTED_HEADERS {
@@ -352,6 +425,7 @@ pub fn build_headers(
         &mut headers,
         &connection.api_key_value,
         connection.auth_scheme,
+        inbound_style,
     )?;
 
     if let Some(override_agent) = connection.user_agent_override.as_deref() {
@@ -374,23 +448,48 @@ fn apply_auth(
     headers: &mut HeaderMap,
     key_value: &str,
     scheme: GatewayAuthScheme,
+    inbound_style: Option<crate::shared_runtime::InboundAuthStyle>,
 ) -> Result<(), String> {
-    match scheme {
+    use crate::shared_runtime::InboundAuthStyle;
+
+    let effective = match scheme {
+        GatewayAuthScheme::Auto => match inbound_style {
+            Some(InboundAuthStyle::XApiKey) => GatewayAuthScheme::XApiKey,
+            Some(InboundAuthStyle::XGoogApiKey | InboundAuthStyle::QueryKey) => {
+                GatewayAuthScheme::XGoogApiKey
+            }
+            Some(InboundAuthStyle::Bearer) | None => GatewayAuthScheme::Bearer,
+        },
+        other => other,
+    };
+
+    match effective {
+        GatewayAuthScheme::Auto => unreachable!("resolved above"),
         GatewayAuthScheme::Bearer => {
             let value = HeaderValue::from_str(&format!("Bearer {key_value}"))
                 .map_err(|_| "API key contains invalid characters".to_string())?;
             headers.insert("authorization", value);
             headers.remove("x-api-key");
+            headers.remove("x-goog-api-key");
         }
         GatewayAuthScheme::XApiKey => {
             let value = HeaderValue::from_str(key_value)
                 .map_err(|_| "API key contains invalid characters".to_string())?;
             headers.insert("x-api-key", value);
             headers.remove("authorization");
+            headers.remove("x-goog-api-key");
+        }
+        GatewayAuthScheme::XGoogApiKey => {
+            let value = HeaderValue::from_str(key_value)
+                .map_err(|_| "API key contains invalid characters".to_string())?;
+            headers.insert("x-goog-api-key", value);
+            headers.remove("authorization");
+            headers.remove("x-api-key");
         }
         GatewayAuthScheme::None => {
             headers.remove("authorization");
             headers.remove("x-api-key");
+            headers.remove("x-goog-api-key");
         }
     }
     Ok(())
@@ -473,6 +572,9 @@ mod tests {
             last_usage_checked_at: None,
             model_mapping: None,
             client_configs: None,
+            access_token: None,
+            account_user_id: None,
+            custom_usage_script: None,
         }
     }
 
@@ -832,7 +934,7 @@ mod tests {
     #[test]
     fn draft_config_validation_accepts_defaults_and_rejects_bad_fields() {
         let defaults = normalize_config(None).unwrap();
-        assert_eq!(defaults.auth_scheme, "bearer");
+        assert_eq!(defaults.auth_scheme, "auto");
         assert!(defaults.base_url.is_none());
 
         let normalized = normalize_config(Some(&config(
@@ -848,6 +950,12 @@ mod tests {
         assert_eq!(normalized.auth_scheme, "x-api-key");
         assert_eq!(normalized.user_agent.as_deref(), Some("agent/1"));
 
+        assert_eq!(
+            normalize_config(Some(&config(None, "x-goog-api-key", None)))
+                .unwrap()
+                .auth_scheme,
+            "x-goog-api-key"
+        );
         assert!(normalize_config(Some(&config(Some("nope"), "bearer", None))).is_err());
         assert!(normalize_config(Some(&config(None, "basic", None))).is_err());
         let ua_error =
@@ -887,5 +995,97 @@ mod tests {
         let error =
             build_headers(None, &provider, &connection, GatewayTraffic::Forward, None).unwrap_err();
         assert!(!error.contains("injected"));
+    }
+
+    #[test]
+    fn auto_auth_mirrors_inbound_style_and_strips_protected_headers() {
+        let provider = provider("https://example.com");
+        let connection = GatewayConnection {
+            effective_base_url: "https://example.com".to_string(),
+            auth_scheme: GatewayAuthScheme::Auto,
+            user_agent_override: None,
+            api_key_value: "sk-upstream".to_string(),
+            http_proxy: None,
+        };
+
+        let mut inbound_x_api = HeaderMap::new();
+        inbound_x_api.insert("x-api-key", HeaderValue::from_static("session-claude"));
+        let out_claude = build_headers_with_style(
+            Some(&inbound_x_api),
+            &provider,
+            &connection,
+            GatewayTraffic::Forward,
+            None,
+            Some(crate::shared_runtime::InboundAuthStyle::XApiKey),
+        )
+        .unwrap();
+        assert_eq!(
+            out_claude.get("x-api-key").and_then(|v| v.to_str().ok()),
+            Some("sk-upstream")
+        );
+        assert!(out_claude.get("authorization").is_none());
+        assert!(out_claude.get("x-goog-api-key").is_none());
+
+        let mut inbound_goog = HeaderMap::new();
+        inbound_goog.insert("x-goog-api-key", HeaderValue::from_static("session-gem"));
+        let out_gem = build_headers_with_style(
+            Some(&inbound_goog),
+            &provider,
+            &connection,
+            GatewayTraffic::Forward,
+            None,
+            Some(crate::shared_runtime::InboundAuthStyle::QueryKey),
+        )
+        .unwrap();
+        assert_eq!(
+            out_gem.get("x-goog-api-key").and_then(|v| v.to_str().ok()),
+            Some("sk-upstream")
+        );
+        assert!(out_gem.get("authorization").is_none());
+        assert!(out_gem.get("x-api-key").is_none());
+
+        let out_bearer = build_headers_with_style(
+            None,
+            &provider,
+            &connection,
+            GatewayTraffic::Forward,
+            None,
+            Some(crate::shared_runtime::InboundAuthStyle::Bearer),
+        )
+        .unwrap();
+        assert_eq!(
+            out_bearer
+                .get("authorization")
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer sk-upstream")
+        );
+    }
+
+    #[test]
+    fn join_upstream_path_handles_gemini_v1beta_and_v1_base_urls() {
+        assert_eq!(
+            join_upstream_path(
+                "https://relay.example.com/v1",
+                "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+            )
+            .unwrap(),
+            "https://relay.example.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+        );
+        assert_eq!(
+            join_upstream_path(
+                "https://generativelanguage.googleapis.com/v1beta",
+                "/v1beta/models/gemini-2.5-pro:generateContent"
+            )
+            .unwrap(),
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent"
+        );
+        assert_eq!(
+            join_upstream_path(
+                "https://relay.example.com/proxy/v1",
+                "/models/gemini-2.5-pro:generateContent"
+            )
+            .unwrap(),
+            "https://relay.example.com/proxy/v1beta/models/gemini-2.5-pro:generateContent"
+        );
     }
 }

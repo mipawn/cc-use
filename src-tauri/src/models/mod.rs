@@ -191,9 +191,19 @@ pub struct ApiKey {
     /// v3.18.0: this key's quota query switch and scheme.
     #[serde(default)]
     pub query_config: Option<crate::shared_runtime::QueryConfig>,
+    /// Key-level account query token (e.g. New API AccessToken), stored independently
+    /// so switching query schemes never overwrites it.
+    #[serde(default)]
+    pub access_token: Option<String>,
+    /// Key-level account query user id (e.g. New API New-Api-User), stored independently.
+    #[serde(default)]
+    pub account_user_id: Option<String>,
+    /// Key-level custom query script, stored independently from built-in scheme scripts.
+    #[serde(default)]
+    pub custom_usage_script: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateApiKeyInput {
     pub provider_id: String,
@@ -211,11 +221,17 @@ pub struct CreateApiKeyInput {
     /// Quota switch + scheme; absent keeps the stored value.
     #[serde(default)]
     pub query_config: Option<crate::shared_runtime::QueryConfig>,
+    #[serde(default)]
+    pub access_token: Option<String>,
+    #[serde(default)]
+    pub account_user_id: Option<String>,
+    #[serde(default)]
+    pub custom_usage_script: Option<String>,
     pub model_mapping: Option<String>,
     pub client_configs: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateApiKeyInput {
     pub id: String,
@@ -233,6 +249,12 @@ pub struct UpdateApiKeyInput {
     pub usage_script: Option<String>,
     #[serde(default)]
     pub query_config: Option<crate::shared_runtime::QueryConfig>,
+    #[serde(default)]
+    pub access_token: Option<String>,
+    #[serde(default)]
+    pub account_user_id: Option<String>,
+    #[serde(default)]
+    pub custom_usage_script: Option<String>,
     pub cached_usage: Option<UsageData>,
     pub last_usage_checked_at: Option<String>,
     pub model_mapping: Option<String>,
@@ -397,7 +419,7 @@ pub struct GatewayConnectionConfig {
 }
 
 pub fn default_gateway_auth_scheme() -> String {
-    "bearer".to_string()
+    "auto".to_string()
 }
 
 impl Default for GatewayConnectionConfig {
@@ -410,12 +432,42 @@ impl Default for GatewayConnectionConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderModelQueryConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(default = "default_model_query_auth_scheme")]
+    pub auth_scheme: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+}
+
+fn default_model_query_auth_scheme() -> String {
+    "bearer".to_string()
+}
+
+impl Default for ProviderModelQueryConfig {
+    fn default() -> Self {
+        Self {
+            api_key_id: None,
+            base_url: None,
+            auth_scheme: default_model_query_auth_scheme(),
+            user_agent: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderModelCatalog {
     pub models: Vec<crate::shared_runtime::model_mapping::ClientModel>,
     pub revision: i64,
     pub updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_config: Option<ProviderModelQueryConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1089,6 +1141,12 @@ pub struct ExportApiKey {
     /// v3.18.0: this key's quota query switch + scheme.
     #[serde(default)]
     pub query_config: Option<crate::shared_runtime::QueryConfig>,
+    #[serde(default)]
+    pub access_token: Option<String>,
+    #[serde(default)]
+    pub account_user_id: Option<String>,
+    #[serde(default)]
+    pub custom_usage_script: Option<String>,
 }
 
 // ── Query draft test ──

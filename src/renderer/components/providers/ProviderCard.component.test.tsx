@@ -85,7 +85,7 @@ async function renderCard(options: FixtureOptions = {}) {
     cachedWalletBalanceCurrency: options.currency ?? null,
     lastUsageCheckedAt: options.lastUsageCheckedAt ?? null,
     lastBalanceCheckedAt: options.lastBalanceCheckedAt ?? null,
-    queryScope: 'account',
+    queryScope: 'key',
   } as unknown as Provider
   await act(async () =>
     root.render(
@@ -93,8 +93,6 @@ async function renderCard(options: FixtureOptions = {}) {
         provider={provider}
         onEdit={() => {}}
         onDelete={() => {}}
-        onRefreshBalance={() => {}}
-        refreshing={options.refreshing}
       />,
     ),
   )
@@ -102,79 +100,19 @@ async function renderCard(options: FixtureOptions = {}) {
 
 const balanceBoxes = () => container.querySelectorAll<HTMLElement>('[class*="balanceBox"]')
 
-it('renders neither block for a provider without a query script', async () => {
-  await renderCard({ windows: [], refreshing: true })
-  expect(balanceBoxes().length).toBe(0)
-  expect(container.textContent ?? '').not.toContain('providers.usagePending')
-})
-
-it('shows per-block pending placeholders when the query was never checked', async () => {
-  await renderCard({ script: 'fetch credits', balance: null })
-  const text = container.textContent ?? ''
-  expect(balanceBoxes().length).toBe(2)
-  expect(balanceBoxes()[0].textContent).toContain('providers.usage')
-  expect(balanceBoxes()[1].textContent).toContain('providers.balance')
-  expect(text).toContain('providers.usagePending')
-  expect(container.querySelectorAll('.anticon-loading').length).toBeGreaterThan(0)
-  expect(text).not.toContain('providers.usageWindowUsed')
-})
-
-it('keeps the placeholders while a first refresh is in flight', async () => {
-  await renderCard({ script: 'fetch credits', refreshing: true })
-  const text = container.textContent ?? ''
-  expect(balanceBoxes().length).toBe(2)
-  expect(text).toContain('providers.usagePending')
-})
-
-it('renders cached values without placeholders while refreshing', async () => {
+it('never renders provider-level balance or usage blocks (quotas moved to keys)', async () => {
   await renderCard({
     script: 'fetch credits',
-    windows: [windowRow('monthly', 0.1), windowRow('rolling', 0.6), windowRow('weekly', 0.3)],
+    windows: [windowRow('rolling', 0.6)],
     balance: 12.34,
     currency: 'credits',
     lastUsageCheckedAt: '2026-11-06T00:00:00Z',
     lastBalanceCheckedAt: '2026-11-06T00:00:00Z',
-    refreshing: true,
-  })
-  const text = container.textContent ?? ''
-  expect(text).not.toContain('providers.usagePending')
-  // It kept its data: balance in the reported unit, windows in reading order.
-  expect(text).toContain('12.34 credits')
-  const usageText = balanceBoxes()[0].textContent ?? ''
-  expect(usageText.indexOf('providers.usageWindowUsed 0.6')).toBeLessThan(
-    usageText.indexOf('providers.usageWindowUsed 0.3'),
-  )
-  expect(usageText.indexOf('providers.usageWindowUsed 0.3')).toBeLessThan(
-    usageText.indexOf('providers.usageWindowUsed 0.1'),
-  )
-})
-
-it('keeps the honest 未返回 row after a completed check without a percentage', async () => {
-  await renderCard({
-    script: 'fetch credits',
-    windows: [windowRow('rolling', null)],
-    balance: 5,
-    currency: 'credits',
-    lastUsageCheckedAt: '2026-11-06T00:00:00Z',
-    lastBalanceCheckedAt: '2026-11-06T00:00:00Z',
-  })
-  const text = container.textContent ?? ''
-  expect(text).toContain('providers.usageWindowUnknown')
-  expect(text).not.toContain('providers.usagePending')
-})
-
-it('hides blocks with no cached value once a check has completed', async () => {
-  // After a completed check the cache write is atomic: a missing balance can
-  // only mean the script reports no balance (e.g. usage-only), so the block
-  // stays hidden instead of spinning forever.
-  await renderCard({
-    script: 'fetch credits',
-    windows: [],
-    balance: null,
-    lastUsageCheckedAt: '2026-11-06T00:00:00Z',
-    lastBalanceCheckedAt: '2026-11-06T00:00:00Z',
   })
   const text = container.textContent ?? ''
   expect(balanceBoxes().length).toBe(0)
+  expect(text).toContain('Provider')
+  expect(text).toContain('https://api.example.com')
   expect(text).not.toContain('providers.usagePending')
+  expect(text).not.toContain('12.34 credits')
 })

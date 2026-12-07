@@ -175,16 +175,15 @@ describe('Keys workspace quota queries', () => {
     })
   })
 
-  it('renders account-scope multi-window periods after refreshing provider balance', async () => {
-    mocks.providers[0] = {
-      ...mocks.providers[0],
-      queryScope: 'account',
-      walletBalanceScript: 'enabled',
-      queryConfig: { enabled: true, schemeId: 'custom' },
+  it('renders key-level multi-window periods and supports Refresh All Quotas', async () => {
+    mocks.keys[0] = {
+      ...mocks.keys[0],
+      usageScript: 'enabled',
+      queryConfig: { enabled: true, schemeId: 'opencode-go-key' },
     }
-    mocks.providerRefresh.mockImplementation(async () => {
-      mocks.providers[0] = {
-        ...mocks.providers[0],
+    mocks.keyRefresh.mockImplementation(async () => {
+      mocks.keys[0] = {
+        ...mocks.keys[0],
         cachedUsage: {
           windows: ['rolling', 'weekly', 'monthly'].map((id) => ({
             id,
@@ -193,16 +192,18 @@ describe('Keys workspace quota queries', () => {
             resetsAt: null,
             status: 'ok',
           })),
-        } as Provider['cachedUsage'],
+        } as ApiKey['cachedUsage'],
       }
-      return { balance: null, isValid: true, error: null }
+      return { usage: mocks.keys[0].cachedUsage, isValid: true, error: null }
     })
 
     await withPage(async (container) => {
       const refreshBtn = [...container.querySelectorAll('button')].find((button) =>
-        button.textContent?.includes('common.refresh'),
+        button.textContent?.includes('keys.refreshAllQuotas'),
       )!
+      expect(refreshBtn).toBeDefined()
       await act(async () => refreshBtn.click())
+      expect(mocks.keyRefresh).toHaveBeenCalledWith('key')
       for (const period of ['Rolling', 'Weekly', 'Monthly']) {
         expect(container.textContent).toContain(`providers.period${period}`)
       }

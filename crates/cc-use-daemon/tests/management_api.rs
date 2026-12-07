@@ -103,6 +103,7 @@ fn seed_managed_instance(db: &Database) -> String {
             usage_headers: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .expect("create api key");
     let session_token = "session-managed".to_string();

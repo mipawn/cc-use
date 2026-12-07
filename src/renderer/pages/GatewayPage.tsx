@@ -46,7 +46,7 @@ import UserAgentField from '../components/UserAgentField'
 import ProviderModelModal from '../components/providers/ProviderModelModal'
 import styles from './GatewayPage.module.css'
 
-const DEFAULT_CONNECTION: GatewayConnectionConfig = { authScheme: 'bearer' }
+const DEFAULT_CONNECTION: GatewayConnectionConfig = { authScheme: 'auto' }
 
 function maskToken(token: string): string {
   if (token.length <= 16) return token
@@ -104,7 +104,7 @@ export default function GatewayPage() {
   const [providerId, setProviderId] = useState<string>()
   const [apiKeyId, setApiKeyId] = useState<string>()
   const [baseUrl, setBaseUrl] = useState('')
-  const [authScheme, setAuthScheme] = useState<GatewayConnectionConfig['authScheme']>('bearer')
+  const [authScheme, setAuthScheme] = useState<GatewayConnectionConfig['authScheme']>('auto')
   const [userAgent, setUserAgent] = useState('')
   const [formError, setFormError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -237,7 +237,7 @@ export default function GatewayPage() {
     setAuthScheme(connection.authScheme)
     setUserAgent(connection.userAgent?.trim() ?? '')
     setFormError(null)
-    setAdvancedOpen(connection.authScheme !== 'bearer' || Boolean(connection.userAgent?.trim()))
+    setAdvancedOpen(connection.authScheme !== 'auto' || Boolean(connection.userAgent?.trim()))
     void fetchApiKeys(gateway.providerId).catch((error) => {
       console.error('Failed to load API keys for gateway:', error)
     })
@@ -338,7 +338,9 @@ export default function GatewayPage() {
   }
 
   const authLabel = (scheme: GatewayConnectionConfig['authScheme']) => {
+    if (scheme === 'auto') return t('gateway.authAuto')
     if (scheme === 'x-api-key') return t('gateway.authXApiKey')
+    if (scheme === 'x-goog-api-key') return t('gateway.authXGoogApiKey')
     if (scheme === 'none') return t('gateway.authNone')
     return t('gateway.authBearer')
   }
@@ -774,6 +776,7 @@ export default function GatewayPage() {
                       ? t('gateway.baseUrlDefault', { url: providerBaseUrl })
                       : t('gateway.baseUrlNoDefault')}
                 </div>
+                <div className={styles.fieldHint}>{t('gateway.multiProtocolHint')}</div>
               </div>
             </section>
 
@@ -851,8 +854,10 @@ export default function GatewayPage() {
                           className={styles.fullWidth}
                           value={authScheme}
                           options={[
+                            { value: 'auto', label: t('gateway.authAuto') },
                             { value: 'bearer', label: t('gateway.authBearer') },
                             { value: 'x-api-key', label: t('gateway.authXApiKey') },
+                            { value: 'x-goog-api-key', label: t('gateway.authXGoogApiKey') },
                             { value: 'none', label: t('gateway.authNone') },
                           ]}
                           onChange={(value: GatewayConnectionConfig['authScheme']) => {

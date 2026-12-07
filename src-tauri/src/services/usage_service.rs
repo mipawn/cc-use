@@ -1,24 +1,10 @@
 //! The per-key quota query.
 //!
-//! A key can carry its own query, asking what *that key* has left rather than
-//! what the account has. It is the same mechanism as the provider's account
-//! query — the same script shape, the same sandbox — differing in which
-//! credential `{{apiKey}}` resolves to.
-//!
-//! Windows are a normal key-scope answer: OpenCode Go and Command Code meter
-//! per key, so the 5h / weekly / monthly periods belong to the key exactly as
-//! a remaining amount does.
-//!
-//! Two boundaries live here rather than in the script text, because they are
-//! about the question being asked, not the wording:
-//! - the credential set: the key scope resolves `{{apiKey}}` with the key's
-//!   own value and borrows nothing from the provider, so an account token or
-//!   user id cannot flow into a per-key answer;
-//! - the target: a request pointing at the remaining account endpoints
-//!   (DeepSeek `/user/balance`, New API `/api/user/self` / `/api/user/balance`)
-//!   is the account question even when written in an editor under a key, and it
-//!   is refused with a repair message instead of being reported as the key's
-//!   quota.
+//! Every quota and account-balance query lives on the key: each key holds its
+//! own inference credential (`api_key`) and optional account credentials
+//! (`access_token`, `account_user_id`), plus an independent `custom_usage_script`
+//! so switching between built-in schemes (e.g. `newapi-key` <-> `newapi-account`)
+//! and custom scripts never overwrites stored values.
 
 use crate::models::{ApiKey, Provider};
 use crate::services::query_script::ScriptLimits;
@@ -26,22 +12,27 @@ use crate::services::{balance_service, query_script};
 use crate::shared_runtime::query_schemes;
 use serde_json::Value;
 
+/// Resolve the script text a key should execute given its `query_config`,
+/// built-in scheme catalogue, and independent `custom_usage_script`.
+pub fn effective_key_script(key: &ApiKey) -> Option<String> {
+    if let Some(config) = key.query_config.as_ref() {
+        if config.scheme_id == query_schemes::SCHEME_CUSTOM {
+            return non_empty(key.custom_usage_script.as_deref())
+                .or_else(|| non_empty(key.usage_script.as_deref()));
+        }
+        return query_schemes::scheme_script(&config.scheme_id)
+            .or_else(|| non_empty(key.usage_script.as_deref()));
+    }
+    non_empty(key.usage_script.as_deref()).or_else(|| non_empty(key.custom_usage_script.as_deref()))
+}
+
 /// Run a key's own quota query.
 pub async fn refresh_key_usage(key: &ApiKey, provider: &Provider) -> Result<Value, String> {
-    let Some(script) = key
-        .usage_script
-        .as_deref()
-        .map(str::trim)
-        .filter(|script| !script.is_empty())
-    else {
-        // A row saved before a switch existed without a script had none: the
-        // same answer as a freshly created key, nothing configured yet.
-        return Ok(not_configured());
-    };
-
     let config = query_schemes::effective_query_config(
         key.query_config.as_ref(),
-        key.usage_script.as_deref(),
+        key.usage_script
+            .as_deref()
+            .or(key.custom_usage_script.as_deref()),
     );
     if let Some(config) = config {
         if !config.enabled {
@@ -50,19 +41,17 @@ pub async fn refresh_key_usage(key: &ApiKey, provider: &Provider) -> Result<Valu
         }
     }
 
+    let Some(script) = effective_key_script(key) else {
+        return Ok(not_configured());
+    };
+
     let vars = vars_for(key, provider);
     let limits = ScriptLimits::default();
-    let resolved = balance_service::resolve(script, &vars, &limits)?;
-
-    // The target tells the truth about which question is being asked. Whether
-    // it came from a migrated old script or from a user pointing a per-key
-    // editor at a balance endpoint, it cannot run as this key's quota.
-    guard_key_scope_targets(provider, &resolved)?;
-    guard_key_scope_credentials(&resolved)?;
+    let resolved = balance_service::resolve(&script, &vars, &limits)?;
 
     let usage = balance_service::execute(
         &provider.base_url,
-        script,
+        &script,
         &vars,
         &limits,
         resolved,
@@ -70,10 +59,6 @@ pub async fn refresh_key_usage(key: &ApiKey, provider: &Provider) -> Result<Valu
     )
     .await?;
 
-    // The key scope reports the key's own quota. Windows are kept as part of
-    // that answer now — the metering services (OpenCode Go, Command Code) meter
-    // each key separately — and only an answer that reports nothing at all is
-    // a failure.
     let usage = finalize_key_usage(usage)?;
 
     Ok(envelope(usage))
@@ -117,60 +102,13 @@ fn envelope(usage: query_script::AccountUsage) -> Value {
     })
 }
 
-/// The key being asked about is the credential the query authenticates with,
-/// and nothing else: the provider's account token and user id stay out of the
-/// variable set entirely.
+/// Build script variables from the key itself (never borrowing from the provider).
 fn vars_for(key: &ApiKey, provider: &Provider) -> query_script::ScriptVars {
     query_script::ScriptVars {
         base_url: provider.base_url.trim_end_matches('/').to_string(),
         api_key: non_empty(Some(key.value.as_str())),
-        access_token: None,
-        user_id: None,
-    }
-}
-
-/// Refuse key-scope scripts whose request targets are account endpoints.
-///
-/// The evidence is the resolved URL, compared against the concrete targets
-/// the account schemes read for this provider — strong enough to catch the
-/// migrated templates and the well-known balance routes, loose enough to
-/// leave a genuinely custom per-key script alone.
-pub(super) fn guard_key_scope_targets(
-    provider: &Provider,
-    resolved: &query_script::ResolvedRequests,
-) -> Result<(), String> {
-    let blocked = query_schemes::account_target_urls(&provider.base_url);
-    let statements: Vec<&str> = match resolved {
-        query_script::ResolvedRequests::Single(request) => vec![&request.url],
-        query_script::ResolvedRequests::Many(named) => named
-            .values()
-            .map(|named| named.request.url.as_str())
-            .collect(),
-    };
-    if statements
-        .iter()
-        .any(|url| blocked.iter().any(|target| target == *url))
-    {
-        return Err(query_schemes::KEY_QUERY_ACCOUNT_TARGET_MESSAGE.to_string());
-    }
-    Ok(())
-}
-
-/// The key scope names its own credential or nothing. The check happens
-/// before any send, with key-scope wording for every placeholder.
-pub(super) fn guard_key_scope_credentials(
-    resolved: &query_script::ResolvedRequests,
-) -> Result<(), String> {
-    match resolved {
-        query_script::ResolvedRequests::Single(request) => {
-            balance_service::ensure_key_query_credentials(request)
-        }
-        query_script::ResolvedRequests::Many(named) => {
-            for named_request in named.values() {
-                balance_service::ensure_key_query_credentials(&named_request.request)?;
-            }
-            Ok(())
-        }
+        access_token: non_empty(key.access_token.as_deref()),
+        user_id: non_empty(key.account_user_id.as_deref()),
     }
 }
 
@@ -222,7 +160,6 @@ fn disabled() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shared_runtime::account_scripts;
 
     fn provider() -> Provider {
         serde_json::from_value(serde_json::json!({
@@ -262,14 +199,21 @@ mod tests {
         assert_eq!(vars.base_url, "https://relay.example.com");
     }
 
-    /// The provider's account credentials are what the key scope must not
-    /// borrow; they exist on the fixture precisely to prove they stay out.
+    /// The key's own value and own access_token/user_id are used; provider-level
+    /// fields never leak into key variables.
     #[test]
-    fn the_key_scope_borrows_no_account_credential() {
+    fn the_key_borrows_no_provider_account_credential() {
         let vars = vars_for(&key("sk-live"), &provider());
 
         assert_eq!(vars.access_token, None, "provider token must not leak in");
         assert_eq!(vars.user_id, None, "provider user id must not leak in");
+
+        let mut with_account = key("sk-live");
+        with_account.access_token = Some("key-acc-tok".to_string());
+        with_account.account_user_id = Some("key-uid-9".to_string());
+        let vars = vars_for(&with_account, &provider());
+        assert_eq!(vars.access_token.as_deref(), Some("key-acc-tok"));
+        assert_eq!(vars.user_id.as_deref(), Some("key-uid-9"));
     }
 
     #[test]
@@ -281,76 +225,87 @@ mod tests {
     }
 
     #[test]
-    fn a_key_with_the_newapi_key_script_runs_through_the_whole_envelope() {
+    fn a_key_with_the_newapi_key_or_account_script_resolves_cleanly() {
         let provider = provider();
         let mut key = key("sk-live");
-        key.usage_script = Some(account_scripts::script_for(
-            account_scripts::key_usage_for_legacy_kind("newapi").expect("shipped per-key script"),
-        ));
         key.query_config = Some(query_schemes::QueryConfig {
             enabled: true,
             scheme_id: query_schemes::SCHEME_NEWAPI_KEY.to_string(),
         });
 
-        // No network here: the resolution must accept the shipped key script.
+        let script = effective_key_script(&key).expect("newapi key script");
         let vars = vars_for(&key, &provider);
-        let resolved = balance_service::resolve(
-            key.usage_script.as_deref().expect("script"),
-            &vars,
-            &ScriptLimits::default(),
-        )
-        .expect("the shipped key script resolves");
-        guard_key_scope_targets(&provider, &resolved)
-            .expect("the shipped key script targets the per-key route");
-        guard_key_scope_credentials(&resolved).expect("the shipped key script uses only the key");
-    }
+        let resolved = balance_service::resolve(&script, &vars, &ScriptLimits::default())
+            .expect("the shipped key script resolves");
+        match resolved {
+            query_script::ResolvedRequests::Single(req) => {
+                assert_eq!(req.url, "https://relay.example.com/api/usage/token/");
+            }
+            _ => panic!("expected single request"),
+        }
 
-    /// A script that targets the remaining account endpoints cannot run as this
-    /// key's quota, whatever the extractor promises — the message points at the
-    /// repair, and the original script stays touched by no one.
-    #[tokio::test]
-    async fn a_key_script_pointing_at_account_endpoints_is_refused() {
-        for script in [
-            account_scripts::script_for(
-                account_scripts::for_legacy_kind("deepseek").expect("deepseek script"),
-            ),
-            account_scripts::script_for(
-                account_scripts::for_legacy_kind("newapi").expect("newapi account script"),
-            ),
-        ] {
-            let provider = provider();
-            let mut key = key("sk-live");
-            key.usage_script = Some(script);
-            key.query_config = Some(query_schemes::QueryConfig {
-                enabled: true,
-                scheme_id: query_schemes::SCHEME_CUSTOM.to_string(),
-            });
-
-            let error = refresh_key_usage(&key, &provider)
-                .await
-                .expect_err("account scripts are refused for keys");
-            assert_eq!(error, query_schemes::KEY_QUERY_ACCOUNT_TARGET_MESSAGE);
+        // Switching to newapi-account uses key's own access_token & account_user_id.
+        key.access_token = Some("acc-tok".to_string());
+        key.account_user_id = Some("42".to_string());
+        key.custom_usage_script =
+            Some("({request:{url:'{{baseUrl}}/custom'},extractor:()=>({})})".to_string());
+        key.query_config = Some(query_schemes::QueryConfig {
+            enabled: true,
+            scheme_id: query_schemes::SCHEME_NEWAPI_ACCOUNT.to_string(),
+        });
+        let account_script = effective_key_script(&key).expect("newapi account script");
+        let vars = vars_for(&key, &provider);
+        let resolved = balance_service::resolve(&account_script, &vars, &ScriptLimits::default())
+            .expect("account script resolves with key's own credentials");
+        match resolved {
+            query_script::ResolvedRequests::Single(req) => {
+                assert_eq!(req.url, "https://relay.example.com/api/user/self");
+                assert_eq!(
+                    req.headers.get("Authorization").map(String::as_str),
+                    Some("acc-tok")
+                );
+                assert_eq!(
+                    req.headers.get("New-Api-User").map(String::as_str),
+                    Some("42")
+                );
+            }
+            _ => panic!("expected single request"),
         }
     }
 
-    /// The metering scripts are legitimate per-key answers now: neither the
-    /// account-target guard nor the key-only credential guard may refuse them.
     #[test]
-    fn the_shipped_metering_key_scripts_pass_both_key_guards() {
+    fn switching_to_custom_scheme_reads_independent_custom_usage_script() {
+        let mut key = key("sk-live");
+        key.custom_usage_script = Some(
+            "({request:{url:'{{baseUrl}}/my-custom'},extractor:()=>({remaining:1})})".to_string(),
+        );
+        key.query_config = Some(query_schemes::QueryConfig {
+            enabled: true,
+            scheme_id: query_schemes::SCHEME_NEWAPI_KEY.to_string(),
+        });
+        assert!(effective_key_script(&key)
+            .unwrap()
+            .contains("/api/usage/token/"));
+
+        key.query_config = Some(query_schemes::QueryConfig {
+            enabled: true,
+            scheme_id: query_schemes::SCHEME_CUSTOM.to_string(),
+        });
+        assert!(effective_key_script(&key).unwrap().contains("/my-custom"));
+    }
+
+    #[test]
+    fn the_shipped_metering_and_deepseek_schemes_resolve_for_keys() {
         let provider = provider();
         for scheme_id in [
             query_schemes::SCHEME_OPENCODE_GO_KEY,
             query_schemes::SCHEME_COMMAND_CODE_KEY,
+            query_schemes::SCHEME_DEEPSEEK_ACCOUNT,
         ] {
             let script = query_schemes::scheme_script(scheme_id).expect("shipped key script");
             let vars = vars_for(&key("sk-live"), &provider);
-            let resolved = balance_service::resolve(&script, &vars, &ScriptLimits::default())
+            balance_service::resolve(&script, &vars, &ScriptLimits::default())
                 .expect("the shipped key script resolves");
-            guard_key_scope_targets(&provider, &resolved).unwrap_or_else(|error| {
-                panic!("{scheme_id} targets keys, not an account: {error}")
-            });
-            guard_key_scope_credentials(&resolved)
-                .unwrap_or_else(|error| panic!("{scheme_id} uses only the key: {error}"));
         }
     }
 

@@ -996,6 +996,9 @@ mod tests {
             model_mapping: Some(mapping.to_string()),
             client_configs: None,
             usage_script: None,
+            access_token: None,
+            account_user_id: None,
+            custom_usage_script: None,
         }
     }
 
@@ -1195,6 +1198,7 @@ mod tests {
                 usage_headers: None,
                 model_mapping: None,
                 client_configs: None,
+                ..Default::default()
             })
             .unwrap();
         let db = Arc::new(Mutex::new(db));

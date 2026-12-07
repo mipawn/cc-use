@@ -140,7 +140,10 @@ fn read_disk_cache(path: &Path) -> Option<(ModelsDevIndex, Option<std::time::Sys
     Some((index, mtime))
 }
 
-fn write_disk_cache_atomic(path: &Path, index: &ModelsDevIndex) -> Result<Option<std::time::SystemTime>, String> {
+fn write_disk_cache_atomic(
+    path: &Path,
+    index: &ModelsDevIndex,
+) -> Result<Option<std::time::SystemTime>, String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create cache dir: {e}"))?;
     }
@@ -230,7 +233,8 @@ fn parse_models_dev_efforts(model_obj: &Value) -> Option<Vec<String>> {
                     .iter()
                     .filter_map(|v| v.as_str().map(str::to_string))
                     .collect();
-                if let Some(normalized) = model_mapping::normalize_reasoning_efforts(Some(collected))
+                if let Some(normalized) =
+                    model_mapping::normalize_reasoning_efforts(Some(collected))
                 {
                     return Some(normalized);
                 }
@@ -242,8 +246,8 @@ fn parse_models_dev_efforts(model_obj: &Value) -> Option<Vec<String>> {
 
 /// Parse the raw `https://models.dev/api.json` payload into our compact index.
 pub fn parse_raw_api_json(raw: &[u8], etag: Option<String>) -> Result<ModelsDevIndex, String> {
-    let root: Value = serde_json::from_slice(raw)
-        .map_err(|e| format!("Failed to parse models.dev JSON: {e}"))?;
+    let root: Value =
+        serde_json::from_slice(raw).map_err(|e| format!("Failed to parse models.dev JSON: {e}"))?;
     let obj = root
         .as_object()
         .ok_or_else(|| "models.dev root payload is not a JSON object".to_string())?;
@@ -409,10 +413,10 @@ pub(crate) async fn fetch_index_from_url(
         }
     };
 
-    let mut req = client
-        .get(url)
-        .header("Accept-Encoding", "gzip")
-        .header("User-Agent", crate::services::model_catalog::DEFAULT_MODEL_LIST_USER_AGENT);
+    let mut req = client.get(url).header("Accept-Encoding", "gzip").header(
+        "User-Agent",
+        crate::services::model_catalog::DEFAULT_MODEL_LIST_USER_AGENT,
+    );
     if let Some(etag) = existing.as_ref().and_then(|c| c.etag.as_deref()) {
         req = req.header("If-None-Match", etag);
     }
@@ -545,11 +549,9 @@ fn path_prefix_score(provider_path: &str, api_path: &str) -> usize {
 }
 
 /// Compute the auto-recommended `models.dev` provider ID ignoring manual overrides.
-pub fn auto_recommended_provider_id(
-    index: &ModelsDevIndex,
-    provider: &Provider,
-) -> Option<String> {
-    if let Some(preset_pid) = provider_presets::models_dev_provider_id_for_preset(&provider.preset_id)
+pub fn auto_recommended_provider_id(index: &ModelsDevIndex, provider: &Provider) -> Option<String> {
+    if let Some(preset_pid) =
+        provider_presets::models_dev_provider_id_for_preset(&provider.preset_id)
     {
         if index.providers.contains_key(preset_pid) {
             return Some(preset_pid.to_string());
@@ -590,7 +592,9 @@ pub fn auto_recommended_provider_id(
             for (pid, entry) in &index.providers {
                 let norm_id = normalize_name(pid);
                 let norm_entry_name = normalize_name(&entry.name);
-                if (norm_id.len() >= 3 && (norm_provider_name.contains(&norm_id) || norm_id.contains(&norm_provider_name)))
+                if (norm_id.len() >= 3
+                    && (norm_provider_name.contains(&norm_id)
+                        || norm_id.contains(&norm_provider_name)))
                     || (norm_entry_name.len() >= 3
                         && (norm_provider_name.contains(&norm_entry_name)
                             || norm_entry_name.contains(&norm_provider_name)))
@@ -841,6 +845,7 @@ pub fn merge_client_model(
         supports_image,
         supports_reasoning,
         reasoning_efforts,
+        api: supplier.api,
     }
 }
 
@@ -889,6 +894,7 @@ fn to_client_model(model: &ModelsDevModel) -> ClientModel {
             .supports_reasoning
             .or_else(|| model.reasoning_efforts.as_ref().map(|_| true)),
         reasoning_efforts: model.reasoning_efforts.clone(),
+        api: None,
     }
 }
 
@@ -1106,7 +1112,12 @@ mod tests {
         assert_eq!(opus.supports_reasoning, Some(true));
         assert_eq!(
             opus.reasoning_efforts,
-            Some(vec!["low".into(), "medium".into(), "high".into(), "max".into()])
+            Some(vec![
+                "low".into(),
+                "medium".into(),
+                "high".into(),
+                "max".into()
+            ])
         );
         assert_eq!(opus.context_window, Some(1_000_000));
         assert_eq!(opus.max_output_tokens, Some(128_000));
@@ -1123,15 +1134,25 @@ mod tests {
         let index = parse_raw_api_json(&raw, None).unwrap();
 
         let ds = dummy_provider("My DS", "https://custom.relay.example", "deepseek");
-        assert_eq!(resolve_provider_id(&index, &ds, None).as_deref(), Some("deepseek"));
+        assert_eq!(
+            resolve_provider_id(&index, &ds, None).as_deref(),
+            Some("deepseek")
+        );
 
         let go = dummy_provider("Go", "https://custom.example", "opencode-go");
-        assert_eq!(resolve_provider_id(&index, &go, None).as_deref(), Some("opencode-go"));
+        assert_eq!(
+            resolve_provider_id(&index, &go, None).as_deref(),
+            Some("opencode-go")
+        );
 
         let cc = dummy_provider("CC", "https://custom.example", "command-code");
-        assert_eq!(resolve_provider_id(&index, &cc, None).as_deref(), Some("commandcode"));
+        assert_eq!(
+            resolve_provider_id(&index, &cc, None).as_deref(),
+            Some("commandcode")
+        );
 
-        let custom_url = dummy_provider("Station A", "https://opencode.ai/inference/go/v1", "custom");
+        let custom_url =
+            dummy_provider("Station A", "https://opencode.ai/inference/go/v1", "custom");
         assert_eq!(
             resolve_provider_id(&index, &custom_url, None).as_deref(),
             Some("opencode-go")
@@ -1168,6 +1189,7 @@ mod tests {
                 supports_image: Some(false),
                 supports_reasoning: None,
                 reasoning_efforts: None,
+                api: None,
             },
             ClientModel {
                 id: "deepseek-v4-pro-20261101".into(),
@@ -1177,6 +1199,7 @@ mod tests {
                 supports_image: None,
                 supports_reasoning: None,
                 reasoning_efforts: None,
+                api: None,
             },
         ];
 
@@ -1188,7 +1211,12 @@ mod tests {
         assert_eq!(enriched[0].supports_reasoning, Some(true));
         assert_eq!(
             enriched[0].reasoning_efforts,
-            Some(vec!["low".into(), "medium".into(), "high".into(), "max".into()])
+            Some(vec![
+                "low".into(),
+                "medium".into(),
+                "high".into(),
+                "max".into()
+            ])
         );
 
         assert_eq!(enriched[1].display_name, "Custom Pro");

@@ -511,6 +511,12 @@ export interface ApiKey {
   usageScript: string | null
   /** Quota switch + scheme for this key. Null on pre-config rows. */
   queryConfig: QueryConfig | null
+  /** Optional account access token persisted independently on the key. */
+  accessToken?: string | null
+  /** Optional account user id persisted independently on the key. */
+  accountUserId?: string | null
+  /** Hand-written custom usage script preserved across scheme switches. */
+  customUsageScript?: string | null
   cachedUsage: UsageData | null
   lastUsageCheckedAt: string | null
   modelMapping: string | null
@@ -536,6 +542,9 @@ export interface CreateApiKeyInput {
   usageHeaders?: string
   usageScript?: string
   queryConfig?: QueryConfig
+  accessToken?: string
+  accountUserId?: string
+  customUsageScript?: string
   modelMapping?: string
   clientConfigs?: Partial<Record<ClientKind, ClientConfig>>
 }
@@ -555,6 +564,9 @@ export interface UpdateApiKeyInput {
   usageHeaders?: string
   usageScript?: string
   queryConfig?: QueryConfig
+  accessToken?: string
+  accountUserId?: string
+  customUsageScript?: string
   modelMapping?: string
   clientConfigs?: Partial<Record<ClientKind, ClientConfig>>
 }
@@ -995,11 +1007,26 @@ export interface UpdateClientProfileInput {
  * clients. Empty/null baseUrl and userAgent mean "not overridden"; authScheme
  * is always explicit because a gateway must never guess the auth header.
  */
+export type GatewayAuthScheme = 'auto' | 'bearer' | 'x-api-key' | 'x-goog-api-key' | 'none'
+
 export interface GatewayConnectionConfig {
   /** Upstream base URL override; null means "use the provider default". */
   baseUrl?: string | null
-  authScheme: 'bearer' | 'x-api-key' | 'none'
+  authScheme: GatewayAuthScheme
   /** Outbound User-Agent override; null means "no override". */
+  userAgent?: string | null
+}
+
+export type ModelApiProtocol =
+  | 'openai-responses'
+  | 'openai-completions'
+  | 'anthropic-messages'
+  | 'google-generative-ai'
+
+export interface ProviderModelQueryConfig {
+  apiKeyId?: string | null
+  baseUrl?: string | null
+  authScheme: GatewayAuthScheme
   userAgent?: string | null
 }
 
@@ -1008,6 +1035,7 @@ export interface ProviderModelCatalog {
   models: ClientModel[]
   revision: number
   updatedAt: string | null
+  queryConfig?: ProviderModelQueryConfig | null
 }
 
 export interface ClientModel {
@@ -1018,6 +1046,7 @@ export interface ClientModel {
   supportsImage?: boolean
   supportsReasoning?: boolean
   reasoningEfforts?: string[]
+  api?: ModelApiProtocol | null
 }
 
 export interface ModelsDevProviderSummary {
@@ -1078,7 +1107,7 @@ export interface Gateway {
   isActive: boolean
   createdAt: string
   lastSeenAt: string
-  /** Normalized connection overrides; defaults to `{ authScheme: 'bearer' }`. */
+  /** Normalized connection overrides; defaults to `{ authScheme: 'auto' }`. */
   connectionConfig: GatewayConnectionConfig
 }
 

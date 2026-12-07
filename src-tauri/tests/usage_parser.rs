@@ -282,3 +282,41 @@ fn flush_recognizes_a_completion_marker_without_a_trailing_newline() {
     accumulator.flush();
     assert!(accumulator.completed());
 }
+
+#[test]
+fn parse_gemini_json_and_streaming_usage_metadata() {
+    let body = r#"{
+        "modelVersion": "gemini-2.5-pro",
+        "candidates": [
+            {
+                "content": {"role": "model", "parts": [{"text": "The current branch is main."}]},
+                "finishReason": "STOP"
+            }
+        ],
+        "usageMetadata": {
+            "promptTokenCount": 150,
+            "cachedContentTokenCount": 30,
+            "candidatesTokenCount": 40,
+            "thoughtsTokenCount": 12
+        }
+    }"#;
+    let (usage, model) = parse_usage_from_response(body);
+    let usage = usage.unwrap();
+    assert_eq!(usage.input_tokens, 120);
+    assert_eq!(usage.cache_read_tokens, 30);
+    assert_eq!(usage.output_tokens, 52);
+    assert_eq!(model.as_deref(), Some("gemini-2.5-pro"));
+
+    let sse = "data: {\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Checking repo status\"}]},\"finishReason\":\"FINISH_REASON_UNSPECIFIED\"}]}\n\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\" done\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":200,\"cachedContentTokenCount\":20,\"candidatesTokenCount\":60,\"thoughtsTokenCount\":5}}\n\n";
+    let mut accumulator = StreamUsageAccumulator::new();
+    accumulator.process_chunk(sse);
+    accumulator.flush();
+    assert!(accumulator.completed());
+    assert!(accumulator.has_output());
+    assert_eq!(accumulator.output_event_count(), 2);
+    assert_eq!(accumulator.model.as_deref(), Some("gemini-2.5-pro"));
+    let stream_usage = accumulator.get_usage().unwrap();
+    assert_eq!(stream_usage.input_tokens, 180);
+    assert_eq!(stream_usage.cache_read_tokens, 20);
+    assert_eq!(stream_usage.output_tokens, 65);
+}

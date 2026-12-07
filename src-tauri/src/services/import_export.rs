@@ -42,6 +42,13 @@ pub fn export_selected(db: &Database, options: &ExportOptions) -> Result<ExportD
                     },
                     usage_script: k.usage_script,
                     query_config: k.query_config,
+                    access_token: if options.include_api_keys {
+                        k.access_token
+                    } else {
+                        None
+                    },
+                    account_user_id: k.account_user_id,
+                    custom_usage_script: k.custom_usage_script,
                 })
                 .collect();
 
@@ -109,6 +116,22 @@ pub fn export_selected(db: &Database, options: &ExportOptions) -> Result<ExportD
     })
 }
 
+fn best_legacy_target_key_idx(keys: &[ExportApiKey], require_id: bool) -> Option<usize> {
+    keys.iter()
+        .enumerate()
+        .filter(|(_, ek)| !ek.value.is_empty() && (!require_id || !ek.id.is_empty()))
+        .filter(|(_, ek)| {
+            ek.usage_script
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none()
+                && ek.query_config.is_none()
+        })
+        .min_by_key(|(idx, ek)| (ek.priority, *idx))
+        .map(|(idx, _)| idx)
+}
+
 pub fn import_all(
     db: &Database,
     data: &ExportData,
@@ -158,25 +181,13 @@ pub fn import_all(
                 .default_key_config
                 .as_ref()
                 .and_then(crate::shared_runtime::serialize_default_key_config);
-            // An export from this build carries the scope; an older one does
-            // not, in which case the preset origin decides it (the same rule
-            // `provider_create` applies).
-            let query_scope = ep
-                .query_scope
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| {
-                    crate::shared_runtime::query_scope_for_preset(Some(preset_id)).to_string()
-                });
             if let Err(e) = db.conn.execute(
                 "INSERT OR REPLACE INTO providers (id, name, base_url, http_proxy, website, remark, token, icon,
                     wallet_balance_type, wallet_balance_url, wallet_balance_path, wallet_balance_headers,
                     wallet_balance_user_id, usage_type, usage_url, usage_path, usage_headers, is_active,
                     preset_id, default_key_config, request_adapter, wallet_balance_script, request_headers,
                     query_scope, responses_rectifier)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, NULL, ?12, ?13, ?14, ?15, 1, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, 'none', NULL, NULL, NULL, NULL, 'none', NULL, NULL, NULL, 1, ?8, ?9, ?10, NULL, ?11, 'key', ?12)",
                 rusqlite::params![
                     ep.id,
                     ep.name,
@@ -185,14 +196,6 @@ pub fn import_all(
                     ep.website,
                     ep.remark,
                     ep.icon,
-                    ep.wallet_balance_type.as_deref().unwrap_or("none"),
-                    ep.wallet_balance_url,
-                    ep.wallet_balance_path,
-                    ep.wallet_balance_headers,
-                    ep.usage_type.as_deref().unwrap_or("none"),
-                    ep.usage_url,
-                    ep.usage_path,
-                    ep.usage_headers,
                     preset_id,
                     default_key_config,
                     // An old export can name an adapter this build retired;
@@ -200,9 +203,7 @@ pub fn import_all(
                     crate::shared_runtime::normalize_request_adapter(
                         ep.request_adapter.as_deref().unwrap_or("none"),
                     ),
-                    ep.wallet_balance_script,
                     ep.request_headers,
-                    query_scope,
                     if ep.responses_rectifier { 1i32 } else { 0i32 },
                 ],
             ) {
@@ -211,10 +212,19 @@ pub fn import_all(
             }
 
             // Create API keys (preserve IDs)
-            for ek in &ep.api_keys {
+            let legacy_provider_query = ep
+                .wallet_balance_script
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let target_idx = best_legacy_target_key_idx(&ep.api_keys, true);
+            for (idx, ek) in ep.api_keys.iter().enumerate() {
                 if ek.id.is_empty() || ek.value.is_empty() {
                     continue;
                 }
+                let use_legacy = target_idx == Some(idx)
+                    && (legacy_provider_query.is_some() || ep.query_config.is_some());
                 if let Err(e) = db.api_key_create_with_id(
                     &ek.id,
                     &CreateApiKeyInput {
@@ -230,8 +240,19 @@ pub fn import_all(
                         usage_url: ek.usage_url.clone(),
                         usage_path: ek.usage_path.clone(),
                         usage_headers: ek.usage_headers.clone(),
-                        usage_script: ek.usage_script.clone(),
-                        query_config: ek.query_config.clone(),
+                        usage_script: if use_legacy {
+                            legacy_provider_query.clone()
+                        } else {
+                            ek.usage_script.clone()
+                        },
+                        query_config: if use_legacy {
+                            ep.query_config.clone()
+                        } else {
+                            ek.query_config.clone()
+                        },
+                        access_token: ek.access_token.clone(),
+                        account_user_id: ek.account_user_id.clone(),
+                        custom_usage_script: ek.custom_usage_script.clone(),
                         model_mapping: ek.model_mapping.clone(),
                     },
                 ) {
@@ -250,47 +271,37 @@ pub fn import_all(
                 remark: ep.remark.clone(),
                 token: None,
                 icon: ep.icon.clone(),
-                wallet_balance_type: ep.wallet_balance_type.clone(),
-                wallet_balance_url: ep.wallet_balance_url.clone(),
-                wallet_balance_path: ep.wallet_balance_path.clone(),
-                wallet_balance_headers: ep.wallet_balance_headers.clone(),
+                wallet_balance_type: None,
+                wallet_balance_url: None,
+                wallet_balance_path: None,
+                wallet_balance_headers: None,
                 wallet_balance_user_id: None,
-                usage_type: ep.usage_type.clone(),
-                usage_url: ep.usage_url.clone(),
-                usage_path: ep.usage_path.clone(),
-                usage_headers: ep.usage_headers.clone(),
+                usage_type: None,
+                usage_url: None,
+                usage_path: None,
+                usage_headers: None,
                 preset_id: ep.preset_id.clone(),
                 default_key_config: ep.default_key_config.clone(),
                 request_adapter: ep.request_adapter.clone(),
                 responses_rectifier: Some(ep.responses_rectifier),
-                wallet_balance_script: ep.wallet_balance_script.clone(),
+                wallet_balance_script: None,
                 request_headers: ep.request_headers.clone(),
-                query_config: ep.query_config.clone(),
+                query_config: None,
             }) {
                 Ok(provider) => {
-                    // `provider_create` derives the scope from the preset; an
-                    // export that names one explicitly keeps it, even when the
-                    // preset is unknown or absent.
-                    if let Some(scope) = ep
-                        .query_scope
+                    let legacy_provider_query = ep
+                        .wallet_balance_script
                         .as_deref()
                         .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                    {
-                        if let Err(e) = db.conn.execute(
-                            "UPDATE providers SET query_scope = ?1 WHERE id = ?2",
-                            rusqlite::params![scope, provider.id],
-                        ) {
-                            errors.push(format!(
-                                "Failed to restore the query scope for {}: {}",
-                                ep.name, e
-                            ));
-                        }
-                    }
-                    for ek in &ep.api_keys {
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let target_idx = best_legacy_target_key_idx(&ep.api_keys, false);
+                    for (idx, ek) in ep.api_keys.iter().enumerate() {
                         if ek.value.is_empty() {
                             continue;
                         }
+                        let use_legacy = target_idx == Some(idx)
+                            && (legacy_provider_query.is_some() || ep.query_config.is_some());
                         if let Err(e) = db.api_key_create(&CreateApiKeyInput {
                             provider_id: provider.id.clone(),
                             alias: ek.alias.clone(),
@@ -304,8 +315,19 @@ pub fn import_all(
                             usage_url: ek.usage_url.clone(),
                             usage_path: ek.usage_path.clone(),
                             usage_headers: ek.usage_headers.clone(),
-                            usage_script: ek.usage_script.clone(),
-                            query_config: ek.query_config.clone(),
+                            usage_script: if use_legacy {
+                                legacy_provider_query.clone()
+                            } else {
+                                ek.usage_script.clone()
+                            },
+                            query_config: if use_legacy {
+                                ep.query_config.clone()
+                            } else {
+                                ek.query_config.clone()
+                            },
+                            access_token: ek.access_token.clone(),
+                            account_user_id: ek.account_user_id.clone(),
+                            custom_usage_script: ek.custom_usage_script.clone(),
                             model_mapping: ek.model_mapping.clone(),
                         }) {
                             errors.push(format!("Failed to import key for {}: {}", ep.name, e));

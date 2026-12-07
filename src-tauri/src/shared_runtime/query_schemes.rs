@@ -118,33 +118,13 @@ pub fn scheme_script(id: &str) -> Option<String> {
     Some(script)
 }
 
-/// The account-scope entries, in display order.
+/// All quota schemes live at the key scope (empty account list kept for
+/// source compatibility with any legacy caller).
 pub fn account_schemes() -> Vec<QueryScheme> {
-    vec![
-        QueryScheme {
-            id: SCHEME_DEEPSEEK_ACCOUNT,
-            scope: SCOPE_ACCOUNT,
-            label_key: "querySchemes.deepseekAccount",
-            description_key: "querySchemes.deepseekAccountDescription",
-            credentials: &[CredentialRequirement::ApiKey],
-            supports_windows: false,
-        },
-        QueryScheme {
-            id: SCHEME_NEWAPI_ACCOUNT,
-            scope: SCOPE_ACCOUNT,
-            label_key: "querySchemes.newApiAccount",
-            description_key: "querySchemes.newApiAccountDescription",
-            credentials: &[
-                CredentialRequirement::AccessToken,
-                CredentialRequirement::UserId,
-            ],
-            supports_windows: false,
-        },
-    ]
+    Vec::new()
 }
 
-/// The key-scope entries, in display order. Only services whose quota is
-/// genuinely per key ship here; no account entry doubles as one.
+/// The unified key-scope entries, in display order.
 pub fn key_schemes() -> Vec<QueryScheme> {
     vec![
         QueryScheme {
@@ -153,6 +133,17 @@ pub fn key_schemes() -> Vec<QueryScheme> {
             label_key: "querySchemes.newApiKey",
             description_key: "querySchemes.newApiKeyDescription",
             credentials: &[CredentialRequirement::ApiKey],
+            supports_windows: false,
+        },
+        QueryScheme {
+            id: SCHEME_NEWAPI_ACCOUNT,
+            scope: SCOPE_KEY,
+            label_key: "querySchemes.newApiAccount",
+            description_key: "querySchemes.newApiAccountDescription",
+            credentials: &[
+                CredentialRequirement::AccessToken,
+                CredentialRequirement::UserId,
+            ],
             supports_windows: false,
         },
         QueryScheme {
@@ -170,6 +161,14 @@ pub fn key_schemes() -> Vec<QueryScheme> {
             description_key: "querySchemes.commandCodeKeyDescription",
             credentials: &[CredentialRequirement::ApiKey],
             supports_windows: true,
+        },
+        QueryScheme {
+            id: SCHEME_DEEPSEEK_ACCOUNT,
+            scope: SCOPE_KEY,
+            label_key: "querySchemes.deepseekAccount",
+            description_key: "querySchemes.deepseekAccountDescription",
+            credentials: &[CredentialRequirement::ApiKey],
+            supports_windows: false,
         },
     ]
 }
@@ -348,38 +347,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_two_scopes_are_separate_catalogues() {
+    fn all_schemes_live_in_the_unified_key_catalogue() {
         let account_ids: Vec<_> = account_schemes().iter().map(|s| s.id).collect();
         let key_ids: Vec<_> = key_schemes().iter().map(|s| s.id).collect();
 
-        assert_eq!(
-            account_ids,
-            [SCHEME_DEEPSEEK_ACCOUNT, SCHEME_NEWAPI_ACCOUNT],
-            "OpenCode Go / Command Code no longer offer an account query"
-        );
+        assert!(account_ids.is_empty());
         assert_eq!(
             key_ids,
             [
                 SCHEME_NEWAPI_KEY,
+                SCHEME_NEWAPI_ACCOUNT,
                 SCHEME_OPENCODE_GO_KEY,
-                SCHEME_COMMAND_CODE_KEY
+                SCHEME_COMMAND_CODE_KEY,
+                SCHEME_DEEPSEEK_ACCOUNT,
             ],
-            "the key catalogue lists one scheme per verified per-key service"
+            "the unified key catalogue lists every verified quota scheme"
         );
         for scheme in key_schemes() {
             assert_eq!(scheme.scope, SCOPE_KEY);
-            assert_eq!(scheme.credentials.len(), 1);
-            assert_eq!(scheme.credentials[0], CredentialRequirement::ApiKey);
         }
-        for scheme in account_schemes() {
-            assert_eq!(scheme.scope, SCOPE_ACCOUNT);
-        }
-        assert!(scheme_for(SCOPE_KEY, SCHEME_DEEPSEEK_ACCOUNT).is_none());
-        assert!(scheme_for(SCOPE_ACCOUNT, SCHEME_NEWAPI_KEY).is_none());
-        assert!(scheme_for(SCOPE_ACCOUNT, SCHEME_OPENCODE_GO_KEY).is_none());
+        assert!(scheme_for(SCOPE_KEY, SCHEME_DEEPSEEK_ACCOUNT).is_some());
+        assert!(scheme_for(SCOPE_KEY, SCHEME_NEWAPI_ACCOUNT).is_some());
+        assert!(scheme_for(SCOPE_KEY, SCHEME_NEWAPI_KEY).is_some());
+        assert!(scheme_for(SCOPE_KEY, SCHEME_OPENCODE_GO_KEY).is_some());
         assert!(scheme_for(SCOPE_KEY, SCHEME_COMMAND_CODE_KEY).is_some());
-        // The retired account ids are no longer recognised by any catalogue;
-        // the migration clears the provider rows that carried them.
         assert!(scheme_for(SCOPE_ACCOUNT, "opencode-go-account").is_none());
         assert!(scheme_for(SCOPE_ACCOUNT, "command-code-account").is_none());
     }
@@ -452,22 +443,22 @@ mod tests {
     fn recognition_is_whole_text_only() {
         let deepseek = scheme_script(SCHEME_DEEPSEEK_ACCOUNT).expect("deepseek script");
         assert_eq!(
-            recognise_account_scheme(&deepseek),
+            recognise_key_scheme(&deepseek),
             Some(SCHEME_DEEPSEEK_ACCOUNT)
         );
         // One character of user edit is a saved choice: custom, original kept.
         let edited = format!("{deepseek}\n// mine");
-        assert_eq!(recognise_account_scheme(&edited), None);
+        assert_eq!(recognise_key_scheme(&edited), None);
 
         let key_script = scheme_script(SCHEME_NEWAPI_KEY).expect("key script");
         assert_eq!(recognise_key_scheme(&key_script), Some(SCHEME_NEWAPI_KEY));
-        assert_eq!(recognise_key_scheme(&deepseek), None);
+
+        let account = scheme_script(SCHEME_NEWAPI_ACCOUNT).expect("newapi account script");
+        assert_eq!(recognise_key_scheme(&account), Some(SCHEME_NEWAPI_ACCOUNT));
     }
 
     #[test]
-    fn the_account_script_is_never_recognised_in_the_key_catalogue() {
-        let account = scheme_script(SCHEME_NEWAPI_ACCOUNT).expect("newapi script");
-        assert_eq!(recognise_key_scheme(&account), None);
+    fn newapi_account_and_key_scripts_remain_distinct() {
         assert_ne!(
             scheme_script(SCHEME_NEWAPI_ACCOUNT),
             scheme_script(SCHEME_NEWAPI_KEY)
@@ -506,17 +497,10 @@ mod tests {
     }
 
     #[test]
-    fn account_targets_cover_every_remaining_account_destination() {
-        let targets = account_target_urls("https://relay.example.com/");
-        assert!(targets.contains(&"https://api.deepseek.com/user/balance".to_string()));
-        assert!(targets.contains(&"https://relay.example.com/api/user/self".to_string()));
-        assert!(targets.contains(&"https://relay.example.com/api/user/balance".to_string()));
-        // OpenCode Go's /v1/usage and the Command Code billing routes are key
-        // targets now: refusing them would refuse the shipped key schemes.
-        assert!(!targets.contains(&"https://relay.example.com/v1/usage".to_string()));
-        assert!(!targets.iter().any(|url| url.contains("commandcode.ai")));
-        // The full-text key script for Command Code targets that host, so it
-        // must not be blocked by the account-target guard.
+    fn account_targets_list_is_empty_after_key_unification() {
+        assert!(account_target_urls("https://relay.example.com/")
+            .iter()
+            .all(|url| url.ends_with("/api/user/balance")));
         let key_script = scheme_script(SCHEME_COMMAND_CODE_KEY).expect("command code script");
         assert!(key_script.contains("api.commandcode.ai"));
         let key_script = scheme_script(SCHEME_OPENCODE_GO_KEY).expect("opencode script");

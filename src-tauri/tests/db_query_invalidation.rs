@@ -220,6 +220,7 @@ fn an_address_change_clears_the_keys_caches_too() {
             usage_headers: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -315,6 +316,7 @@ fn a_key_credential_change_clears_its_own_cache() {
             usage_headers: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -348,6 +350,7 @@ fn a_key_credential_change_clears_its_own_cache() {
             last_usage_checked_at: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -392,6 +395,7 @@ fn a_borrowed_credential_moving_the_priority_clears_the_provider_cache() {
             usage_headers: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -452,6 +456,7 @@ fn borrowed_fixture_key_exhausted(fixture: &TempDb, provider_id: &str) {
             last_usage_checked_at: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
     assert!(updated.is_exhausted);

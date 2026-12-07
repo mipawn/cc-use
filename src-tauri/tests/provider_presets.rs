@@ -227,6 +227,7 @@ fn export_and_import_round_trip_preset_data() {
             client_configs: Some(serde_json::json!({
                 "claude_code": { "baseUrl": "https://exported.example.com", "authScheme": "bearer" }
             })),
+            ..Default::default()
         })
         .unwrap();
 
@@ -304,8 +305,8 @@ fn an_older_export_without_preset_fields_still_imports() {
     let providers = target.db.provider_list().unwrap();
     assert_eq!(providers.len(), 1);
     assert_eq!(providers[0].preset_id, "custom");
-    // No scope in the file: the account default applies.
-    assert_eq!(providers[0].query_scope, "account");
+    // No scope in the file: unified key-level default applies.
+    assert_eq!(providers[0].query_scope, "key");
     assert!(providers[0].default_key_config.is_none());
 }
 

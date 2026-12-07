@@ -26,6 +26,7 @@ fn api_key_crud() {
             usage_headers: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -69,6 +70,7 @@ fn api_key_crud() {
             usage_headers: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(updated.value, "sk-updated-456");
@@ -100,6 +102,7 @@ fn api_key_model_mapping_can_be_explicitly_cleared() {
             usage_headers: None,
             model_mapping: Some(r#"{"opus":"claude-opus-4-6"}"#.to_string()),
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -124,6 +127,7 @@ fn api_key_model_mapping_can_be_explicitly_cleared() {
             usage_headers: None,
             model_mapping: Some(String::new()),
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -162,6 +166,7 @@ fn api_key_empty_model_mapping_is_normalized_on_create() {
             usage_headers: None,
             model_mapping: Some("  ".to_string()),
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -192,6 +197,7 @@ fn plaintext_remains_in_sqlite_after_reopen() {
                 usage_headers: None,
                 model_mapping: None,
                 client_configs: None,
+                ..Default::default()
             })
             .unwrap();
         db.conn
@@ -247,6 +253,7 @@ fn cascade_delete_removes_api_keys() {
             usage_headers: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -280,6 +287,7 @@ fn api_key_create_returns_proper_result() {
         usage_headers: None,
         model_mapping: None,
         client_configs: None,
+        ..Default::default()
     });
 
     assert!(result.is_ok());
@@ -307,6 +315,7 @@ fn api_key_update_no_changes() {
             usage_headers: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -329,6 +338,7 @@ fn api_key_update_no_changes() {
         last_usage_checked_at: None,
         model_mapping: None,
         client_configs: None,
+        ..Default::default()
     });
 
     assert!(result.is_ok());
@@ -361,6 +371,7 @@ fn api_key_types_round_trip() {
             usage_headers: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -394,6 +405,7 @@ fn api_key_types_round_trip() {
             last_usage_checked_at: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -422,6 +434,7 @@ fn api_key_client_configs_round_trip() {
             usage_headers: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -452,6 +465,7 @@ fn api_key_client_configs_round_trip() {
             last_usage_checked_at: None,
             model_mapping: None,
             client_configs: Some(client_configs.clone()),
+            ..Default::default()
         })
         .unwrap();
 

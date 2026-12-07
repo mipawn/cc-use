@@ -5,6 +5,7 @@ import type {
   ClientKind,
   CreateApiKeyInput,
   ProviderDefaultKeyConfig,
+  QueryConfig,
   UpdateApiKeyInput,
 } from '@shared/types'
 import { parseModelMapping, type ModelMappingFields } from './modelMapping'
@@ -87,6 +88,7 @@ export interface NewKeyDefaults {
    * anything by itself; there is no account-balance fallback any more.
    */
   usageScript: string
+  queryConfig?: QueryConfig
   mapping: ReturnType<typeof parseModelMapping>
 }
 
@@ -158,6 +160,7 @@ export function newKeyDefaults(
     clientConfigs: cloneJson(providerDefault.clientConfigs) ?? {},
     claudeConfigJson: JSON.stringify(claudeConfig, null, 2),
     usageScript: providerDefault.usageScript || '',
+    ...(providerDefault.queryConfig ? { queryConfig: cloneJson(providerDefault.queryConfig) } : {}),
     mapping: newKeyMapping(providerDefault.modelMapping),
   }
 }

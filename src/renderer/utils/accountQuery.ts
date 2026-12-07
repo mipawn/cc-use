@@ -28,27 +28,13 @@ export const hasKeyQuery = (
  * A per-key provider exposes no account query: the quota is asked per key, by
  * the key's own scheme, and the provider level only groups them.
  */
-export const providerQuotaIsPerKey = (provider: Pick<Provider, 'queryScope'>) =>
-  provider.queryScope === 'key'
+export const providerQuotaIsPerKey: (provider: Pick<Provider, 'queryScope'>) => boolean = () =>
+  true
 
-export function providerQueryMissingCredential(provider: Provider, keys: ApiKey[]): string | null {
-  const script = provider.walletBalanceScript ?? ''
-  if (
-    script.includes('{{apiKey}}') &&
-    !provider.token?.trim() &&
-    !keys.some(
-      (key) =>
-        key.providerId === provider.id && key.isActive && !key.isExhausted && key.value.trim(),
-    )
-  ) {
-    return 'providers.queryNeedsKey'
-  }
-  if (script.includes('{{accessToken}}') && !provider.token?.trim())
-    return 'providers.queryNeedsToken'
-  if (script.includes('{{userId}}') && !provider.walletBalanceUserId?.trim())
-    return 'providers.queryNeedsUserId'
-  return null
-}
+export const providerQueryMissingCredential: (
+  provider: Provider,
+  keys: ApiKey[],
+) => string | null = () => null
 
 export function formatAccountAmount(value: number | null | undefined, currency?: string | null) {
   if (value == null) return '—'

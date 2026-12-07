@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { ClientModel, ProviderModelCatalog } from '@shared/types'
+import type { ClientModel, ProviderModelCatalog, ProviderModelQueryConfig } from '@shared/types'
 import { getApi } from '../api'
 
 interface CatalogState {
@@ -13,6 +13,7 @@ interface CatalogState {
     models: ClientModel[],
     revision: number,
   ) => Promise<ProviderModelCatalog>
+  setQueryConfig: (providerId: string, queryConfig: ProviderModelQueryConfig | null) => void
 }
 
 /** Saved snapshots only. Query candidates and editor selections stay local. */
@@ -59,5 +60,16 @@ export const useProviderModelCatalogStore = create<CatalogState>((set, get) => {
       run(providerId, () => getApi().provider.getModelCatalog(providerId)),
     saveCatalog: (providerId, models, revision) =>
       run(providerId, () => getApi().provider.saveModelCatalog(providerId, models, revision)),
+    setQueryConfig: (providerId, queryConfig) =>
+      set((state) => {
+        const current = state.catalogs[providerId]
+        if (!current) return state
+        return {
+          catalogs: {
+            ...state.catalogs,
+            [providerId]: { ...current, queryConfig },
+          },
+        }
+      }),
   }
 })

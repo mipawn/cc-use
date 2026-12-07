@@ -795,6 +795,7 @@ async fn codex_app_ignores_legacy_format_fields_and_passes_responses_through() {
             usage_headers: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .expect("create api key");
 
@@ -900,6 +901,7 @@ async fn codex_app_legacy_transform_off_field_still_passes_responses_through() {
             usage_headers: None,
             model_mapping: None,
             client_configs: None,
+            ..Default::default()
         })
         .expect("create api key");
 

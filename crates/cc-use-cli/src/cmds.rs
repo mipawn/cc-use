@@ -1469,6 +1469,7 @@ mod tests {
                 usage_headers: None,
                 model_mapping: None,
                 client_configs: None,
+                ..Default::default()
             })
             .unwrap();
 

@@ -12,7 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{account_scripts, query_schemes};
+use super::query_schemes;
 
 pub const PRESET_CUSTOM: &str = "custom";
 pub const PRESET_OPENCODE_GO: &str = "opencode-go";
@@ -71,6 +71,10 @@ pub struct DefaultKeyConfig {
     pub usage_path: Option<String>,
     #[serde(default)]
     pub usage_headers: Option<String>,
+    #[serde(default)]
+    pub usage_script: Option<String>,
+    #[serde(default)]
+    pub query_config: Option<query_schemes::QueryConfig>,
 }
 
 impl DefaultKeyConfig {
@@ -121,29 +125,21 @@ pub struct ProviderPreset {
     pub default_key_config: DefaultKeyConfig,
 }
 
-/// The catalogue entry for a service, which is also where that service's
-/// address and headers come from.
-fn script_of(kind: &str) -> &'static account_scripts::AccountScript {
-    account_scripts::for_legacy_kind(kind).expect("the catalogue names every kind it ships")
-}
-
 /// DeepSeek: Anthropic-compatible endpoint for Claude clients, native
-/// Responses for Codex, plus the documented balance endpoint.
+/// Responses for Codex, with key-level balance defaults.
 fn deepseek_preset() -> ProviderPreset {
     ProviderPreset {
         id: PRESET_DEEPSEEK.to_string(),
         default_name: "deepseek".to_string(),
         base_url: "https://api.deepseek.com".to_string(),
         icon: "deepseek".to_string(),
-        query_scope: query_schemes::SCOPE_ACCOUNT.to_string(),
+        query_scope: query_schemes::SCOPE_KEY.to_string(),
         requires_site_address: false,
         needs_account_credential: false,
-        wallet_balance_type: "deepseek".to_string(),
-        wallet_balance_url: Some(script_of("deepseek").url.to_string()),
-        wallet_balance_headers: Some(script_of("deepseek").headers.to_string()),
-        wallet_balance_script: Some(account_scripts::script_for(
-            &account_scripts::for_legacy_kind("deepseek").expect("deepseek script"),
-        )),
+        wallet_balance_type: "none".to_string(),
+        wallet_balance_url: None,
+        wallet_balance_headers: None,
+        wallet_balance_script: None,
         usage_type: "none".to_string(),
         usage_url: None,
         usage_headers: None,
@@ -181,34 +177,41 @@ fn deepseek_preset() -> ProviderPreset {
                 "CLAUDE_CODE_EFFORT_LEVEL": "max",
                 "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "786432",
             })),
+            query_config: Some(query_schemes::QueryConfig {
+                enabled: false,
+                scheme_id: query_schemes::SCHEME_DEEPSEEK_ACCOUNT.to_string(),
+            }),
             ..DefaultKeyConfig::default()
         },
     }
 }
 
-/// New API: the site belongs to the user, so only the query kinds are preset.
-/// Account balance and key quota are separate capabilities with separate
-/// credentials, and neither is faked when its credential is missing.
+/// New API: the site belongs to the user, and each key defaults to the
+/// per-key quota scheme (`newapi-key`) or switches to `newapi-account`.
 fn newapi_preset() -> ProviderPreset {
     ProviderPreset {
         id: PRESET_NEWAPI.to_string(),
         default_name: "".to_string(),
         base_url: String::new(),
         icon: "newapi".to_string(),
-        query_scope: query_schemes::SCOPE_ACCOUNT.to_string(),
+        query_scope: query_schemes::SCOPE_KEY.to_string(),
         requires_site_address: true,
-        needs_account_credential: true,
-        wallet_balance_type: "newapi".to_string(),
-        wallet_balance_url: Some(script_of("newapi").url.to_string()),
-        wallet_balance_headers: Some(script_of("newapi").headers.to_string()),
-        wallet_balance_script: Some(account_scripts::script_for(
-            &account_scripts::for_legacy_kind("newapi").expect("newapi script"),
-        )),
+        needs_account_credential: false,
+        wallet_balance_type: "none".to_string(),
+        wallet_balance_url: None,
+        wallet_balance_headers: None,
+        wallet_balance_script: None,
         usage_type: "none".to_string(),
         usage_url: None,
         usage_headers: None,
         request_adapter: ADAPTER_NONE.to_string(),
-        default_key_config: DefaultKeyConfig::with_clients(&["claude_code"], serde_json::json!({})),
+        default_key_config: DefaultKeyConfig {
+            query_config: Some(query_schemes::QueryConfig {
+                enabled: false,
+                scheme_id: query_schemes::SCHEME_NEWAPI_KEY.to_string(),
+            }),
+            ..DefaultKeyConfig::with_clients(&["claude_code"], serde_json::json!({}))
+        },
     }
 }
 
@@ -249,6 +252,10 @@ fn opencode_go_preset() -> ProviderPreset {
                 "claude_code": { "baseUrl": "https://opencode.ai/zen/go", "authScheme": "x-api-key" },
                 "codex": { "baseUrl": "https://opencode.ai/zen/go", "authScheme": "bearer" },
             }),
+            query_config: Some(query_schemes::QueryConfig {
+                enabled: false,
+                scheme_id: query_schemes::SCHEME_OPENCODE_GO_KEY.to_string(),
+            }),
             ..DefaultKeyConfig::default()
         },
     }
@@ -285,6 +292,10 @@ fn command_code_preset() -> ProviderPreset {
                 "claude_code": { "baseUrl": "https://api.commandcode.ai/provider", "authScheme": "bearer" },
                 "codex": { "baseUrl": "https://api.commandcode.ai/provider", "authScheme": "bearer" },
             }),
+            query_config: Some(query_schemes::QueryConfig {
+                enabled: false,
+                scheme_id: query_schemes::SCHEME_COMMAND_CODE_KEY.to_string(),
+            }),
             ..DefaultKeyConfig::default()
         },
     }
@@ -297,7 +308,7 @@ fn custom_preset() -> ProviderPreset {
         default_name: "".to_string(),
         base_url: String::new(),
         icon: "custom".to_string(),
-        query_scope: query_schemes::SCOPE_ACCOUNT.to_string(),
+        query_scope: query_schemes::SCOPE_KEY.to_string(),
         requires_site_address: false,
         needs_account_credential: false,
         wallet_balance_type: "none".to_string(),
@@ -331,23 +342,14 @@ pub fn provider_preset(id: &str) -> Option<ProviderPreset> {
         .find(|preset| preset.id == id)
 }
 
-/// Which query scope a provider created from this origin starts in.
-///
-/// `opencode-go` and `command-code` ask their quota per key — one key is one
-/// account — so a provider created from either starts in the `key` scope.
-/// Every other origin, including an unknown/newer preset id, is the
-/// provider-level `account` scope. The id is trimmed the same way
-/// `provider_create` normalises the stored `preset_id`.
-pub fn query_scope_for_preset(preset_id: Option<&str>) -> &'static str {
-    match preset_id.map(str::trim) {
-        Some(PRESET_OPENCODE_GO) | Some(PRESET_COMMAND_CODE) => query_schemes::SCOPE_KEY,
-        _ => query_schemes::SCOPE_ACCOUNT,
-    }
+/// Every provider now runs quota queries at the key level.
+pub fn query_scope_for_preset(_preset_id: Option<&str>) -> &'static str {
+    query_schemes::SCOPE_KEY
 }
 
-/// `account`, owned, for `#[serde(default = ...)]` on `Provider.query_scope`.
+/// `key`, owned, for `#[serde(default = ...)]` on `Provider.query_scope`.
 pub fn default_query_scope_string() -> String {
-    query_schemes::SCOPE_ACCOUNT.to_string()
+    query_schemes::SCOPE_KEY.to_string()
 }
 
 /// Adapter ids this build implements. Anything else is rejected on save rather
@@ -436,15 +438,22 @@ mod tests {
             );
         }
 
-        // The quota scope is a property of the service, not of the preset
-        // count: only the two per-key metering services are `key`.
         let presets = provider_presets();
         let key_scoped: Vec<&str> = presets
             .iter()
             .filter(|preset| preset.query_scope == query_schemes::SCOPE_KEY)
             .map(|preset| preset.id.as_str())
             .collect();
-        assert_eq!(key_scoped, vec![PRESET_OPENCODE_GO, PRESET_COMMAND_CODE]);
+        assert_eq!(
+            key_scoped,
+            vec![
+                PRESET_CUSTOM,
+                PRESET_DEEPSEEK,
+                PRESET_NEWAPI,
+                PRESET_OPENCODE_GO,
+                PRESET_COMMAND_CODE
+            ]
+        );
 
         // An empty address means the user supplies it: the blank template, and
         // the one preset whose whole point is a site the user owns.
@@ -491,14 +500,18 @@ mod tests {
         assert_eq!(merged.base_url, "https://api.deepseek.com");
         assert_eq!(merged.name, "deepseek");
         assert_eq!(merged.icon.as_deref(), Some("deepseek"));
-        assert_eq!(merged.wallet_balance_type.as_deref(), Some("deepseek"));
-        assert_eq!(
-            merged.wallet_balance_url.as_deref(),
-            Some("https://api.deepseek.com/user/balance")
-        );
+        assert_eq!(merged.wallet_balance_type.as_deref(), Some("none"));
+        assert!(merged.wallet_balance_url.is_none());
         let defaults = merged.default_key_config.expect("defaults filled in");
         assert_eq!(defaults.types.len(), 3);
         assert!(defaults.model_mapping.is_some());
+        assert_eq!(
+            defaults
+                .query_config
+                .as_ref()
+                .map(|c| (c.enabled, c.scheme_id.as_str())),
+            Some((false, query_schemes::SCHEME_DEEPSEEK_ACCOUNT))
+        );
     }
 
     #[test]
@@ -567,16 +580,13 @@ mod tests {
     }
 
     #[test]
-    fn deepseek_carries_the_documented_endpoints_and_balance_query() {
+    fn deepseek_carries_the_documented_endpoints_and_key_query_default() {
         let preset = provider_preset(PRESET_DEEPSEEK).expect("deepseek preset");
 
         assert_eq!(preset.base_url, "https://api.deepseek.com");
-        assert_eq!(preset.query_scope, query_schemes::SCOPE_ACCOUNT);
-        assert_eq!(preset.wallet_balance_type, "deepseek");
-        assert_eq!(
-            preset.wallet_balance_url.as_deref(),
-            Some("https://api.deepseek.com/user/balance")
-        );
+        assert_eq!(preset.query_scope, query_schemes::SCOPE_KEY);
+        assert_eq!(preset.wallet_balance_type, "none");
+        assert!(preset.wallet_balance_url.is_none());
         assert_eq!(
             preset.default_key_config.client_configs["claude_code"]["baseUrl"],
             "https://api.deepseek.com/anthropic"
@@ -592,75 +602,15 @@ mod tests {
         assert_eq!(mapping["sonnet"], "deepseek-v4-pro[1m]");
     }
 
-    /// The settings dialog shows the request and lets it be edited, so a preset
-    /// that queries has to ship a whole request — a url with no headers would
-    /// leave the dialog showing half of what will actually be sent.
     #[test]
-    fn a_preset_that_queries_carries_the_whole_request() {
+    fn presets_ship_no_provider_level_account_query() {
         for preset in provider_presets() {
-            if !matches!(preset.wallet_balance_type.as_str(), "none" | "custom") {
-                assert!(
-                    preset.wallet_balance_url.is_some(),
-                    "{}: balance url",
-                    preset.id
-                );
-                assert!(
-                    preset.wallet_balance_headers.is_some(),
-                    "{}: balance headers",
-                    preset.id
-                );
-                assert!(
-                    preset.wallet_balance_script.is_some(),
-                    "{}: balance script",
-                    preset.id
-                );
-            }
-            if !matches!(preset.usage_type.as_str(), "none" | "custom") {
-                assert!(preset.usage_url.is_some(), "{}: usage url", preset.id);
-                assert!(
-                    preset.usage_headers.is_some(),
-                    "{}: usage headers",
-                    preset.id
-                );
-            }
-        }
-        // The two per-key services ship no account query at all; their script
-        // lives in the key-scope catalogue instead.
-        for id in [PRESET_OPENCODE_GO, PRESET_COMMAND_CODE] {
-            let preset = provider_preset(id).expect("preset");
+            assert_eq!(preset.query_scope, query_schemes::SCOPE_KEY);
             assert_eq!(preset.wallet_balance_type, "none");
             assert_eq!(preset.usage_type, "none");
             assert!(preset.wallet_balance_script.is_none());
             assert!(preset.wallet_balance_url.is_none());
-        }
-    }
-
-    /// The account query is on for the account-scoped presets that know how to
-    /// ask; the blank template and the two per-key services leave it off.
-    #[test]
-    fn only_the_account_scope_presets_ship_an_account_query() {
-        let presets = provider_presets();
-        let silent: Vec<&str> = presets
-            .iter()
-            .filter(|preset| {
-                preset.wallet_balance_type == "none"
-                    && preset.wallet_balance_script.is_none()
-                    && preset.usage_type == "none"
-            })
-            .map(|preset| preset.id.as_str())
-            .collect();
-
-        assert_eq!(
-            silent,
-            vec![PRESET_CUSTOM, PRESET_OPENCODE_GO, PRESET_COMMAND_CODE]
-        );
-        for id in [PRESET_DEEPSEEK, PRESET_NEWAPI] {
-            let preset = provider_preset(id).expect("preset");
-            assert!(
-                preset.wallet_balance_script.is_some(),
-                "{} keeps its account query",
-                preset.id
-            );
+            assert!(!preset.needs_account_credential);
         }
     }
 
@@ -692,12 +642,10 @@ mod tests {
         assert!(config.get("ANTHROPIC_AUTH_TOKEN").is_none());
     }
 
-    /// New API's account balance is read with a separate account credential, so
-    /// its script has to name both placeholders the dialog asks for.
     #[test]
-    fn the_newapi_balance_script_names_the_credential_it_needs() {
-        let preset = provider_preset(PRESET_NEWAPI).expect("newapi preset");
-        let script = preset.wallet_balance_script.expect("script preset");
+    fn the_newapi_balance_script_lives_in_the_key_catalogue() {
+        let script = query_schemes::scheme_script(query_schemes::SCHEME_NEWAPI_ACCOUNT)
+            .expect("newapi account scheme");
 
         assert!(script.contains("{{accessToken}}"));
         assert!(script.contains("{{userId}}"));
@@ -705,7 +653,7 @@ mod tests {
     }
 
     #[test]
-    fn newapi_leaves_the_site_address_to_the_user() {
+    fn newapi_leaves_the_site_address_to_the_user_and_defaults_key_scheme() {
         let preset = provider_preset(PRESET_NEWAPI).expect("newapi preset");
 
         assert!(preset.requires_site_address);
@@ -713,11 +661,16 @@ mod tests {
             preset.base_url.is_empty(),
             "no third-party domain is preset"
         );
-        assert!(preset.needs_account_credential);
-        assert_eq!(preset.wallet_balance_type, "newapi");
-        // Its account script is its one query; a second usage route would be a
-        // second thing to keep in step.
+        assert_eq!(preset.wallet_balance_type, "none");
         assert_eq!(preset.usage_type, "none");
+        assert_eq!(
+            preset
+                .default_key_config
+                .query_config
+                .as_ref()
+                .map(|c| (c.enabled, c.scheme_id.as_str())),
+            Some((false, query_schemes::SCHEME_NEWAPI_KEY))
+        );
     }
 
     #[test]
@@ -845,23 +798,20 @@ mod tests {
             .is_none());
     }
 
-    /// The create path derives the stored scope from the origin: these two
-    /// services ask their quota per key, every other origin is an account.
     #[test]
-    fn a_preset_decides_the_query_scope_of_a_new_provider() {
-        assert_eq!(query_scope_for_preset(Some(PRESET_OPENCODE_GO)), "key");
-        assert_eq!(query_scope_for_preset(Some(PRESET_COMMAND_CODE)), "key");
-        assert_eq!(query_scope_for_preset(Some(" opencode-go ")), "key");
-        for account in [
+    fn every_preset_uses_the_key_query_scope() {
+        for origin in [
+            Some(PRESET_OPENCODE_GO),
+            Some(PRESET_COMMAND_CODE),
             Some(PRESET_CUSTOM),
             Some(PRESET_DEEPSEEK),
             Some(PRESET_NEWAPI),
             Some("from-a-newer-build"),
             None,
         ] {
-            assert_eq!(query_scope_for_preset(account), "account");
+            assert_eq!(query_scope_for_preset(origin), "key");
         }
-        assert_eq!(default_query_scope_string(), "account");
+        assert_eq!(default_query_scope_string(), "key");
     }
 
     /// `ProviderPreset` crosses IPC with camelCase names; the new field has to
@@ -988,9 +938,18 @@ mod models_dev_binding_tests {
 
     #[test]
     fn built_in_presets_bind_expected_models_dev_providers() {
-        assert_eq!(models_dev_provider_id_for_preset(PRESET_DEEPSEEK), Some("deepseek"));
-        assert_eq!(models_dev_provider_id_for_preset(PRESET_OPENCODE_GO), Some("opencode-go"));
-        assert_eq!(models_dev_provider_id_for_preset(PRESET_COMMAND_CODE), Some("commandcode"));
+        assert_eq!(
+            models_dev_provider_id_for_preset(PRESET_DEEPSEEK),
+            Some("deepseek")
+        );
+        assert_eq!(
+            models_dev_provider_id_for_preset(PRESET_OPENCODE_GO),
+            Some("opencode-go")
+        );
+        assert_eq!(
+            models_dev_provider_id_for_preset(PRESET_COMMAND_CODE),
+            Some("commandcode")
+        );
         assert_eq!(models_dev_provider_id_for_preset(PRESET_NEWAPI), None);
         assert_eq!(models_dev_provider_id_for_preset(PRESET_CUSTOM), None);
         assert_eq!(models_dev_provider_id_for_preset(" unknown "), None);

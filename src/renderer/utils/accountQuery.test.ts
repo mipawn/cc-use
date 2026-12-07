@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ApiKey, Provider, UsageWindow } from '@shared/types'
+import type { Provider, UsageWindow } from '@shared/types'
 import {
   formatAccountAmount,
   formatUsedPercent,
@@ -20,23 +20,11 @@ const window = (id: string): UsageWindow => ({
 })
 
 describe('account query presentation', () => {
-  it('waits for a usable key but supports independent account credentials', () => {
+  it('treats all providers as key-scope and returns no provider credential blocks', () => {
     const provider = { id: 'p', walletBalanceScript: '{{apiKey}}', token: null } as Provider
-    const key = { providerId: 'p', value: 'fixture', isActive: true, isExhausted: false } as ApiKey
-    expect(providerQueryMissingCredential(provider, [])).toBe('providers.queryNeedsKey')
-    expect(providerQueryMissingCredential(provider, [{ ...key, isExhausted: true }])).toBe(
-      'providers.queryNeedsKey',
-    )
-    expect(providerQueryMissingCredential(provider, [{ ...key, isActive: false }])).toBe(
-      'providers.queryNeedsKey',
-    )
-    expect(providerQueryMissingCredential(provider, [key])).toBeNull()
-    expect(
-      providerQueryMissingCredential(
-        { ...provider, walletBalanceScript: '{{accessToken}}', token: 'fixture' },
-        [],
-      ),
-    ).toBeNull()
+    expect(providerQueryMissingCredential(provider, [])).toBeNull()
+    expect(providerQuotaIsPerKey({ queryScope: 'key' })).toBe(true)
+    expect(providerQuotaIsPerKey({ queryScope: 'account' })).toBe(true)
   })
   it('keeps a disabled key query hidden even if its legacy type is custom', () => {
     const key = { usageScript: '', usageType: 'custom' }
@@ -49,9 +37,8 @@ describe('account query presentation', () => {
     expect(hasProviderQuery(provider)).toBe(true)
     expect(hasProviderQuery({ walletBalanceScript: '  ' })).toBe(false)
   })
-  it('tells a per-key provider from an account-scoped one', () => {
+  it('always routes quota display per key', () => {
     expect(providerQuotaIsPerKey({ queryScope: 'key' })).toBe(true)
-    expect(providerQuotaIsPerKey({ queryScope: 'account' })).toBe(false)
   })
   it('preserves zero and the reported currency', () => {
     expect(formatAccountAmount(0, 'CNY')).toBe('¥0.00')

@@ -44,6 +44,7 @@ pub fn run() {
             commands::providers::provider_model_catalog_get,
             commands::providers::provider_model_catalog_save,
             commands::providers::provider_model_catalog_query,
+            commands::providers::provider_model_catalog_query_config_save,
             commands::providers::models_dev_query,
             commands::providers::models_dev_enrich,
             commands::providers::models_dev_provider_preference_save,

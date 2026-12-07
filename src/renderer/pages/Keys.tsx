@@ -52,13 +52,7 @@ import { ProviderModelCatalogPanel } from '../components/providers/ProviderModel
 import ProviderUsageWindows from '../components/providers/ProviderUsageWindows'
 import KeySimpleModal from '../components/keys/KeySimpleModal'
 import ResourceUsageModal, { type ResourceScope } from '../components/usage/ResourceUsageModal'
-import {
-  formatAccountAmount,
-  hasKeyQuery,
-  hasProviderQuery,
-  providerQueryMissingCredential,
-  providerQuotaIsPerKey,
-} from '../utils/accountQuery'
+import { formatAccountAmount, hasKeyQuery } from '../utils/accountQuery'
 import { formatExactTokenCount, formatTokenCount } from '../utils/formatTokens'
 import styles from './Keys.module.css'
 
@@ -125,7 +119,6 @@ export default function Keys() {
     createProvider,
     updateProvider,
     deleteProvider,
-    refreshBalance,
   } = useProviderStore()
   const { apiKeys, fetchAllApiKeys, getAllApiKeys, createApiKey, updateApiKey, deleteApiKey } =
     useApiKeyStore()
@@ -163,7 +156,7 @@ export default function Keys() {
   const [editingKey, setEditingKey] = useState<ApiKey | null>(null)
   const [usageScope, setUsageScope] = useState<ResourceScope | null>(null)
   const [gateways, setGateways] = useState<Gateway[]>([])
-  const [refreshingProviderIds, setRefreshingProviderIds] = useState<Set<string>>(new Set())
+  const [refreshingAllQuotas, setRefreshingAllQuotas] = useState(false)
   const [refreshingKeyIds, setRefreshingKeyIds] = useState<Set<string>>(new Set())
   const [keyTokenStats, setKeyTokenStats] = useState<
     Record<string, { todayTokens: number; totalTokens: number }>
@@ -284,32 +277,31 @@ export default function Keys() {
     }
   }
 
-  const handleRefreshBalance = async (id: string) => {
-    const provider = providers.find((item) => item.id === id)
-    if (!provider) return
-    const missing = providerQueryMissingCredential(provider, apiKeys[id] ?? [])
-    if (missing) {
-      message.warning(t(missing))
-      return
-    }
-    setRefreshingProviderIds((prev) => new Set(prev).add(id))
+  const handleRefreshAllKeyQuotas = async () => {
+    const quotaKeys = allApiKeys.filter((item) => hasKeyQuery(item))
+    if (quotaKeys.length === 0) return
+    setRefreshingAllQuotas(true)
+    setRefreshingKeyIds((prev) => {
+      const next = new Set(prev)
+      for (const k of quotaKeys) next.add(k.id)
+      return next
+    })
     try {
-      const result = await refreshBalance(id)
-      if (result.error) {
-        message.error(result.error)
-      } else if (!result.isValid) {
-        message.error(result.invalidMessage || t('providers.refreshBalanceFailed'))
-      } else {
-        message.success(t('providers.queryUpdated'))
-      }
-    } catch (error) {
-      message.error(`${t('providers.refreshBalanceFailed')}: ${String(error)}`)
+      const results = await Promise.allSettled(
+        quotaKeys.map((item) => getApi().keyUsage.refresh(item.id)),
+      )
+      await fetchAllApiKeys(providers.map((item) => item.id))
+      const successCount = results.filter(
+        (res) => res.status === 'fulfilled' && !res.value.error && res.value.isValid !== false,
+      ).length
+      message.success(t('keys.refreshAllQuotasSuccess', { count: successCount }))
     } finally {
-      setRefreshingProviderIds((prev) => {
+      setRefreshingKeyIds((prev) => {
         const next = new Set(prev)
-        next.delete(id)
+        for (const k of quotaKeys) next.delete(k.id)
         return next
       })
+      setRefreshingAllQuotas(false)
     }
   }
 
@@ -370,9 +362,8 @@ export default function Keys() {
     await updateProvider({ ...input, id: selectedProvider.id })
   }
 
-  const renderKeyQuota = (provider: Provider, key: ApiKey) => {
-    const perKey = providerQuotaIsPerKey(provider)
-    const canRefresh = perKey && hasKeyQuery(key)
+  const renderKeyQuota = (_provider: Provider, key: ApiKey) => {
+    const canRefresh = hasKeyQuery(key)
     const usage = key.cachedUsage
     const windows = usage?.windows ?? []
     const remainingText = usage ? formatAccountAmount(usage.remaining, usage.unit) : null
@@ -381,7 +372,7 @@ export default function Keys() {
         ? formatAccountAmount(usage.total, usage.unit)
         : null
 
-    if (!perKey && !usage) return null
+    if (!canRefresh && !usage) return null
 
     return (
       <div className={styles.keyQuotaBox}>
@@ -417,13 +408,24 @@ export default function Keys() {
       <PageHeader
         title={t('keysWorkspace.title')}
         actions={
-          <Button
-            type='primary'
-            icon={<CloudServerOutlined />}
-            onClick={() => setAddProviderOpen(true)}
-          >
-            {t('keysWorkspace.addProvider')}
-          </Button>
+          <Space>
+            {allApiKeys.some(hasKeyQuery) && (
+              <Button
+                icon={<ReloadOutlined spin={refreshingAllQuotas} />}
+                loading={refreshingAllQuotas}
+                onClick={() => void handleRefreshAllKeyQuotas()}
+              >
+                {t('keys.refreshAllQuotas')}
+              </Button>
+            )}
+            <Button
+              type='primary'
+              icon={<CloudServerOutlined />}
+              onClick={() => setAddProviderOpen(true)}
+            >
+              {t('keysWorkspace.addProvider')}
+            </Button>
+          </Space>
         }
       />
 
@@ -467,15 +469,6 @@ export default function Keys() {
                 >
                   {providers.map((provider) => {
                     const count = (apiKeys[provider.id] ?? []).length
-                    const balanceText =
-                      !providerQuotaIsPerKey(provider) &&
-                      provider.cachedWalletBalance !== null &&
-                      provider.cachedWalletBalance !== undefined
-                        ? formatAccountAmount(
-                            provider.cachedWalletBalance,
-                            provider.cachedWalletBalanceCurrency ?? undefined,
-                          )
-                        : null
                     return (
                       <SortableProviderItem
                         key={provider.id}
@@ -498,7 +491,6 @@ export default function Keys() {
                             <span>
                               {count} {t('common.keys')}
                             </span>
-                            {balanceText && <Text type='secondary'>{balanceText}</Text>}
                           </div>
                         </div>
                       </SortableProviderItem>
@@ -574,45 +566,6 @@ export default function Keys() {
                     </Space>
                   </div>
 
-                  {/* Account-level balance & windows bar (only for account-scope providers) */}
-                  {!providerQuotaIsPerKey(selectedProvider) &&
-                    (hasProviderQuery(selectedProvider) ||
-                      selectedProvider.cachedWalletBalance !== null ||
-                      (selectedProvider.cachedUsage?.windows?.length ?? 0) > 0) && (
-                      <div className={styles.detailAccountBar}>
-                        <Space size={6}>
-                          <WalletOutlined />
-                          <Text strong>
-                            {selectedProvider.cachedWalletBalance !== null &&
-                            selectedProvider.cachedWalletBalance !== undefined
-                              ? formatAccountAmount(
-                                  selectedProvider.cachedWalletBalance,
-                                  selectedProvider.cachedWalletBalanceCurrency ?? undefined,
-                                )
-                              : t('keysWorkspace.quotaUnknown')}
-                          </Text>
-                        </Space>
-                        {(selectedProvider.cachedUsage?.windows?.length ?? 0) > 0 && (
-                          <ProviderUsageWindows
-                            windows={selectedProvider.cachedUsage!.windows!}
-                          />
-                        )}
-                        {hasProviderQuery(selectedProvider) && (
-                          <Button
-                            size='small'
-                            type='text'
-                            icon={
-                              <ReloadOutlined
-                                spin={refreshingProviderIds.has(selectedProvider.id)}
-                              />
-                            }
-                            onClick={() => void handleRefreshBalance(selectedProvider.id)}
-                          >
-                            {t('common.refresh')}
-                          </Button>
-                        )}
-                      </div>
-                    )}
                 </header>
 
                 <div className={styles.detailBody}>
@@ -902,6 +855,9 @@ export default function Keys() {
         onAfterSave={(saved, previous) => {
           const configChanged =
             previous?.usageScript !== saved.usageScript ||
+            previous?.accessToken !== saved.accessToken ||
+            previous?.accountUserId !== saved.accountUserId ||
+            previous?.customUsageScript !== saved.customUsageScript ||
             JSON.stringify(previous?.queryConfig ?? null) !==
               JSON.stringify(saved.queryConfig ?? null)
           if (

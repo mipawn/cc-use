@@ -533,14 +533,12 @@ it('carries the whole query configuration through a duplicate', async () => {
   expect(onSave.mock.calls[0][0].queryConfig).toEqual({ enabled: false, schemeId: 'newapi-key' })
 })
 
-it('explains a legacy account-shaped script and keeps the original text', async () => {
+it('keeps a custom account-shaped script without displaying the legacy warning', async () => {
   const accountScript =
     '({ request: { url: "https://api.deepseek.com/user/balance" }, extractor: () => ({}) })'
   const onSave = await render('edit', { ...sourceKey(), usageScript: accountScript })
 
-  // The backend refuses to run this as a key query; the editor says so and
-  // never rewrites the user's text.
-  expect(document.body.textContent).toContain('keys.legacyAccountScriptHint')
+  expect(document.body.textContent).not.toContain('keys.legacyAccountScriptHint')
   await clickButton('querySchemes.customize')
   const editor = document.body.querySelector<HTMLTextAreaElement>(
     'textarea[aria-label="querySchemes.customScriptLabel"]',
