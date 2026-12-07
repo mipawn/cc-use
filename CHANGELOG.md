@@ -5,6 +5,22 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [3.28.0] - 2026-12-07
+
+### Added
+
+- **同一网关多协议路径路由与 Gemini 全链路透传**：按入站请求路径自动识别 OpenAI（`/v1/responses`、`/v1/chat/completions`）、Anthropic（`/v1/messages`）及 Google Gemini（`/v1beta/...`、`/v1alpha/...`）协议；新增默认 `auto`（跟随客户端）鉴权方式与 `x-goog-api-key` / `?key=` 支持，补齐 `/v1beta/models` 发现、Gemini 用量解析与模型目录策略拦截。
+- **全密钥额度查询统一**：密钥页新增「刷新全部额度」一键刷新；单密钥独立保留 `accessToken`、`accountUserId`、`customUsageScript` 等配置字段，支持启动与旧备份导入自动平滑迁移并强化脱敏导出。
+- **模型清单元数据与双区增量拉取**：模型目录新增 `api` 与 `supported_endpoint_types` 双向兼容并透传至 `/v1/models`；支持持久化模型查询配置，并将模型清单界面拆分为「已保存模型」与「从供应商拉取的模型」以支持按需增量合并。
+
+### Changed
+
+- **移除供应商级余额查询**：余额与周期额度查询全面下沉到 API Key 维度，并统一优化相关弹窗与查询设置校验交互。
+
+### Fixed
+
+- 优化总览页年度 Token 活动热力图悬停提示框过渡动画。
+
 ## [3.27.0] - 2026-12-06
 
 ### Added
