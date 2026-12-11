@@ -263,7 +263,119 @@ pub(crate) async fn send(provider: &Provider, request: &ScriptRequest) -> Result
         return Err(format!("HTTP {}", response.status().as_u16()));
     }
 
-    response.json().await.map_err(|e| e.to_string())
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let content_encoding = response
+        .headers()
+        .get(reqwest::header::CONTENT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let has_waf_signal = has_waf_headers(response.headers());
+    let bytes = response.bytes().await.map_err(|e| e.to_string())?;
+    let body = decode_response_body(content_encoding.as_deref(), &bytes)?;
+    parse_json_response(content_type.as_deref(), has_waf_signal, &body)
+}
+
+fn has_waf_headers(headers: &reqwest::header::HeaderMap) -> bool {
+    if headers.contains_key("x-tengine-error") || headers.contains_key("cf-mitigated") {
+        return true;
+    }
+    headers
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|cookie| {
+            let lower = cookie.to_ascii_lowercase();
+            lower.contains("acw_tc=")
+                || lower.contains("cdn_sec_tc=")
+                || lower.contains("cf_clearance=")
+        })
+}
+
+fn decode_response_body(content_encoding: Option<&str>, bytes: &[u8]) -> Result<String, String> {
+    use std::io::Read;
+
+    const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+    let encoding = content_encoding
+        .map(|value| value.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let decoded = if encoding.contains("gzip") || bytes.starts_with(&[0x1f, 0x8b]) {
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(bytes)
+            .take(MAX_BODY_BYTES as u64 + 1)
+            .read_to_end(&mut out)
+            .map_err(|e| format!("响应 gzip 解压失败: {e}"))?;
+        out
+    } else if encoding.contains("deflate") {
+        let mut out = Vec::new();
+        flate2::read::ZlibDecoder::new(bytes)
+            .take(MAX_BODY_BYTES as u64 + 1)
+            .read_to_end(&mut out)
+            .or_else(|_| {
+                out.clear();
+                flate2::read::DeflateDecoder::new(bytes)
+                    .take(MAX_BODY_BYTES as u64 + 1)
+                    .read_to_end(&mut out)
+            })
+            .map_err(|e| format!("响应 deflate 解压失败: {e}"))?;
+        out
+    } else if encoding.contains("br") {
+        let mut out = Vec::new();
+        brotli::Decompressor::new(bytes, 4096)
+            .take(MAX_BODY_BYTES as u64 + 1)
+            .read_to_end(&mut out)
+            .map_err(|e| format!("响应 br 解压失败: {e}"))?;
+        out
+    } else {
+        bytes.to_vec()
+    };
+
+    if decoded.len() > MAX_BODY_BYTES {
+        return Err("响应体过大，超出解析限制".to_string());
+    }
+    Ok(String::from_utf8_lossy(&decoded).into_owned())
+}
+
+fn parse_json_response(
+    content_type: Option<&str>,
+    has_waf_signal: bool,
+    body: &str,
+) -> Result<Value, String> {
+    match serde_json::from_str::<Value>(body) {
+        Ok(value) => Ok(value),
+        Err(err) => {
+            let is_html = content_type
+                .map(|ct| ct.to_ascii_lowercase().contains("text/html"))
+                .unwrap_or(false)
+                || body.trim_start().starts_with('<');
+            let body_waf_hint = is_html
+                && body.contains("<script")
+                && (body.contains("arg1=")
+                    || body.contains("acw_sc")
+                    || body.contains("Just a moment")
+                    || body.contains("challenge"));
+            if is_html && (has_waf_signal || body_waf_hint) {
+                return Err(
+                    "服务端返回了 HTML 验证/拦截页（触发了站点 WAF / 人机验证），无法直接通过接口查询额度"
+                        .to_string(),
+                );
+            }
+            if is_html {
+                return Err(
+                    "服务端返回了 HTML 页面而非 JSON（可能触发了登录重定向或站点拦截）".to_string(),
+                );
+            }
+            Err(format!(
+                "响应不是有效的 JSON（{}）: {}",
+                content_type.unwrap_or("unknown"),
+                err
+            ))
+        }
+    }
 }
 
 /// The values a script may reference.
@@ -717,5 +829,65 @@ mod tests {
         .unwrap_err();
 
         assert_eq!(error, "HTTP 500");
+    }
+
+    #[test]
+    fn parse_json_response_accepts_valid_json_regardless_of_content_type() {
+        let value = parse_json_response(
+            Some("text/plain; charset=utf-8"),
+            false,
+            r#"{"success":true,"data":{"quota":500000}}"#,
+        )
+        .expect("valid json parses");
+
+        assert_eq!(value["success"], true);
+        assert_eq!(value["data"]["quota"], 500000);
+    }
+
+    #[test]
+    fn parse_json_response_reports_waf_html_challenge_clearly() {
+        let error = parse_json_response(
+            Some("text/html; charset=utf-8"),
+            true,
+            "<html><script>var arg1='ABC123';</script></html>",
+        )
+        .unwrap_err();
+
+        assert!(error.contains("WAF / 人机验证"));
+        assert!(!error.contains("error decoding response body"));
+    }
+
+    #[test]
+    fn parse_json_response_reports_plain_html_response() {
+        let error = parse_json_response(
+            Some("text/html"),
+            false,
+            "<!doctype html><html><body>Login required</body></html>",
+        )
+        .unwrap_err();
+
+        assert!(error.contains("HTML 页面而非 JSON"));
+    }
+
+    #[test]
+    fn parse_json_response_reports_invalid_json_with_content_type() {
+        let error =
+            parse_json_response(Some("application/json"), false, "not valid json").unwrap_err();
+
+        assert!(error.contains("响应不是有效的 JSON（application/json）"));
+    }
+
+    #[test]
+    fn decode_response_body_decompresses_gzip_waf_html() {
+        use flate2::{write::GzEncoder, Compression};
+        use std::io::Write;
+
+        let html = b"<html><script>var arg1='TEST';</script></html>";
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(html).unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        let decoded = decode_response_body(Some("gzip"), &compressed).expect("gzip decodes");
+        assert_eq!(decoded, String::from_utf8_lossy(html));
     }
 }
