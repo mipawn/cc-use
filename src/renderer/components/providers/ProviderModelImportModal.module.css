@@ -47,14 +47,48 @@
 .connectionDetails {
   margin-top: 10px;
 }
-.connectionDetails > summary {
+.summaryTrigger {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding-block: 4px;
+  gap: 6px;
+  padding: 5px 8px;
+  margin-inline: -8px;
+  border-radius: var(--radius-ant);
+  list-style: none;
   cursor: pointer;
+  user-select: none;
   font-size: 12px;
   color: var(--ant-color-text-secondary);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.summaryTrigger::-webkit-details-marker {
+  display: none;
+}
+.summaryTrigger:hover {
+  background: var(--ant-color-fill-tertiary);
+  color: var(--ant-color-text);
+}
+.summaryTrigger:focus-visible {
+  outline: 2px solid var(--ant-color-primary);
+  outline-offset: 2px;
+}
+.summaryChevron {
+  flex-shrink: 0;
+  font-size: 10px;
+  color: var(--ant-color-text-tertiary);
+  transition: transform 150ms ease, color 120ms ease;
+}
+.summaryTrigger:hover .summaryChevron {
+  color: var(--ant-color-text);
+}
+.connectionDetails[open] > .summaryTrigger .summaryChevron,
+.advancedDetails[open] > .summaryTrigger .summaryChevron {
+  transform: rotate(90deg);
+  color: var(--ant-color-text);
+}
+.summaryLabel {
+  flex-shrink: 0;
+  font-weight: 500;
 }
 .connectionDetails > summary code {
   flex: 1;
@@ -94,12 +128,6 @@
 }
 .authSelect {
   width: 220px;
-}
-.advancedDetails > summary {
-  padding-block: 4px;
-  cursor: pointer;
-  font-size: 12px;
-  color: var(--ant-color-text-secondary);
 }
 .advancedFields {
   display: flex;

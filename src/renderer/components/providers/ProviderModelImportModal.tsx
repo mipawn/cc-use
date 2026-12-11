@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Alert, Button, Checkbox, Input, Modal, Select, Tag, Typography } from 'antd'
-import { CheckOutlined, CloudDownloadOutlined, ReloadOutlined } from '@ant-design/icons'
+import { CheckOutlined, CloudDownloadOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
 import type { ApiKey, GatewayConnectionConfig, Provider } from '@shared/types'
 import type { useModelCatalogQuery } from '../../hooks/useModelCatalogQuery'
@@ -205,8 +205,9 @@ export default function ProviderModelImportModal({
             </Button>
           </div>
           <details className={styles.connectionDetails}>
-            <summary>
-              <span>{t('gateway.connection')}</span>
+            <summary className={styles.summaryTrigger}>
+              <RightOutlined className={styles.summaryChevron} aria-hidden />
+              <span className={styles.summaryLabel}>{t('gateway.connection')}</span>
               <code title={query.route.baseUrl}>
                 {query.route.baseUrl || t('keys.connectionUnset')}
               </code>
@@ -237,7 +238,10 @@ export default function ProviderModelImportModal({
                 </div>
               </div>
               <details className={styles.advancedDetails}>
-                <summary>{t('gateway.advanced')}</summary>
+                <summary className={styles.summaryTrigger}>
+                  <RightOutlined className={styles.summaryChevron} aria-hidden />
+                  <span className={styles.summaryLabel}>{t('gateway.advanced')}</span>
+                </summary>
                 <div className={styles.advancedFields}>
                   <div className={styles.field}>
                     <span>{t('gateway.authScheme')}</span>
