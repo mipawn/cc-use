@@ -54,8 +54,7 @@ const NEWAPI_ACCOUNT: AccountScript = AccountScript {
       return { isValid: false, invalidMessage: "响应中没有 data" }
     }
     var quota = Number(data.quota) || 0
-    var used = Number(data.used_quota) || 0
-    return { remaining: quota / 500000, used: used / 500000, total: (quota + used) / 500000, unit: "USD" }
+    return { remaining: quota / 500000, unit: "USD" }
   }"#,
 };
 
@@ -694,5 +693,14 @@ mod tests {
         assert!(!named["credit"].optional);
         assert!(named["subscription"].optional);
         assert!(named["summary"].optional);
+    }
+
+    #[test]
+    fn newapi_account_script_returns_remaining_balance_only() {
+        let script = script_for(&NEWAPI_ACCOUNT);
+
+        assert!(script.contains("remaining: quota / 500000"));
+        assert!(!script.contains("used_quota"));
+        assert!(!script.contains("total:"));
     }
 }

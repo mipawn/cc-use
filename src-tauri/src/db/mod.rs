@@ -20,6 +20,7 @@ mod go_preset_cleanup;
 mod keychain_migration;
 pub mod managed_instances;
 mod model_config_cleanup;
+mod newapi_account_script_upgrade;
 pub mod projects;
 pub mod provider_model_catalogs;
 pub mod providers;
@@ -471,6 +472,7 @@ impl Database {
         // Unify all quota queries at the key level: migrate any remaining
         // provider-level account query credentials/scripts onto a key once.
         self.upgrade_quota_all_key_level()?;
+        self.upgrade_newapi_account_scripts()?;
         self.migrate_legacy_keys_to_client_profiles()?;
         // v3.25.0: the Antigravity failure signal only exists in rows written
         // after the columns above. Nothing else would force a re-read, because

@@ -366,9 +366,10 @@ export default function Keys() {
     const canRefresh = hasKeyQuery(key)
     const usage = key.cachedUsage
     const windows = usage?.windows ?? []
+    const isAccountBalanceScheme = key.queryConfig?.schemeId === 'newapi-account'
     const remainingText = usage ? formatAccountAmount(usage.remaining, usage.unit) : null
     const totalText =
-      usage && usage.total !== null && usage.total !== undefined
+      !isAccountBalanceScheme && usage && usage.total !== null && usage.total !== undefined
         ? formatAccountAmount(usage.total, usage.unit)
         : null
 

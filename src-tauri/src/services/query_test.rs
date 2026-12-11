@@ -396,7 +396,9 @@ mod tests {
         assert!(result.is_valid);
         let usage = result.usage.expect("usage");
         assert_eq!(usage.remaining, Some(5.0));
-        assert_eq!(usage.used, Some(1.0));
+        assert_eq!(usage.used, None);
+        assert_eq!(usage.total, None);
+        assert_eq!(usage.unit.as_deref(), Some("USD"));
     }
 
     /// The Command Code script is a key-scope answer now: it passes both key

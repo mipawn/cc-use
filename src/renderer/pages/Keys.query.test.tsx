@@ -210,4 +210,40 @@ describe('Keys workspace quota queries', () => {
       expect(container.querySelectorAll('[role="progressbar"]')).toHaveLength(3)
     })
   })
+
+  it('renders only remaining balance for newapi-account even if cached total exists, while keeping total for newapi-key', async () => {
+    mocks.keys = [
+      {
+        ...mocks.keys[0],
+        id: 'key-account',
+        alias: 'account-key',
+        usageScript: 'enabled',
+        queryConfig: { enabled: true, schemeId: 'newapi-account' },
+        cachedUsage: {
+          remaining: 1270.98,
+          total: 2325,
+          used: 1054.02,
+          unit: 'USD',
+        } as ApiKey['cachedUsage'],
+      },
+      {
+        ...mocks.keys[0],
+        id: 'key-token',
+        alias: 'token-key',
+        usageScript: 'enabled',
+        queryConfig: { enabled: true, schemeId: 'newapi-key' },
+        cachedUsage: {
+          remaining: 71.75,
+          total: 100,
+          unit: 'USD',
+        } as ApiKey['cachedUsage'],
+      },
+    ]
+
+    await withPage(async (container) => {
+      expect(container.textContent).toContain('$1270.98')
+      expect(container.textContent).not.toContain('$2325.00')
+      expect(container.textContent).toContain('$71.75 / $100.00')
+    })
+  })
 })
