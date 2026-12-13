@@ -43,7 +43,7 @@ pub use query_schemes::{
     scheme_infos_for_scope, scheme_script, serialize_query_config, CredentialRequirement,
     QueryConfig, QueryScheme, QuerySchemeInfo, KEY_QUERY_ACCOUNT_TARGET_MESSAGE,
     SCHEME_COMMAND_CODE_KEY, SCHEME_CUSTOM, SCHEME_DEEPSEEK_ACCOUNT, SCHEME_NEWAPI_ACCOUNT,
-    SCHEME_NEWAPI_KEY, SCHEME_OPENCODE_GO_KEY, SCOPE_ACCOUNT, SCOPE_KEY,
+    SCHEME_NEWAPI_KEY, SCHEME_OPENAI_BILLING_KEY, SCHEME_OPENCODE_GO_KEY, SCOPE_ACCOUNT, SCOPE_KEY,
 };
 pub use route_plan::{
     classify_request_auth, classify_request_auth_with_style, decide_route_plan, RequestAuth,

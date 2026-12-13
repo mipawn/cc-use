@@ -246,4 +246,28 @@ describe('Keys workspace quota queries', () => {
       expect(container.textContent).toContain('$71.75 / $100.00')
     })
   })
+
+  it('renders unlimited quota label instead of placeholder dash when isUnlimited is true', async () => {
+    mocks.keys = [
+      {
+        ...mocks.keys[0],
+        id: 'key-unlimited',
+        alias: 'unlimited-key',
+        usageScript: 'enabled',
+        queryConfig: { enabled: true, schemeId: 'openai-billing-key' },
+        cachedUsage: {
+          remaining: null,
+          total: null,
+          used: 12.34,
+          unit: 'USD',
+          isUnlimited: true,
+        } as ApiKey['cachedUsage'],
+      },
+    ]
+
+    await withPage(async (container) => {
+      expect(container.textContent).toContain('querySchemes.resultUnlimited')
+      expect(container.textContent).not.toContain('—')
+    })
+  })
 })

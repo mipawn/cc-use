@@ -360,7 +360,7 @@ fn parse_json_response(
                     || body.contains("challenge"));
             if is_html && (has_waf_signal || body_waf_hint) {
                 return Err(
-                    "服务端返回了 HTML 验证/拦截页（触发了站点 WAF / 人机验证），无法直接通过接口查询额度"
+                    "服务端返回了 HTML 验证/拦截页（触发了站点 WAF / 人机验证），无法直接通过当前接口查询额度；若站点放行 /v1/*，可尝试切换为「OpenAI 兼容计费」方案"
                         .to_string(),
                 );
             }

@@ -702,6 +702,9 @@ export default {
   querySchemes: {
     deepseekAccount: 'DeepSeek 账户余额',
     newApiAccount: 'New API 账户额度',
+    openAiBillingKey: 'OpenAI 兼容计费 (/v1/dashboard/billing)',
+    openAiBillingKeyDescription:
+      '用 API 密钥查询 /v1/dashboard/billing 额度与已用金额，适合 /api/* 启用 WAF 拦截的 New API / One API 站点',
     openCodeGoKey: 'OpenCode 密钥额度',
     commandCodeKey: 'Command Code 密钥额度',
     openCodeGoKeyDescription: '用该密钥查询 OpenCode 的剩余额度与 5 小时 / 每周 / 每月用量',

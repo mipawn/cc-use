@@ -30,6 +30,7 @@ pub const SCHEME_DEEPSEEK_ACCOUNT: &str = "deepseek-account";
 pub const SCHEME_NEWAPI_ACCOUNT: &str = "newapi-account";
 /// The verified per-key quota schemes.
 pub const SCHEME_NEWAPI_KEY: &str = "newapi-key";
+pub const SCHEME_OPENAI_BILLING_KEY: &str = "openai-billing-key";
 pub const SCHEME_OPENCODE_GO_KEY: &str = "opencode-go-key";
 pub const SCHEME_COMMAND_CODE_KEY: &str = "command-code-key";
 /// Any script the catalogue cannot recognise is the user's own.
@@ -100,13 +101,15 @@ pub struct QueryScheme {
 /// multi-request Command Code script ships whole already.
 pub fn scheme_script(id: &str) -> Option<String> {
     use super::account_scripts::{
-        command_code_script, for_legacy_kind, key_usage_for_legacy_kind, script_for,
+        command_code_script, for_legacy_kind, key_usage_for_legacy_kind, openai_billing_script,
+        script_for,
     };
 
     let script = match id {
         SCHEME_DEEPSEEK_ACCOUNT => script_for(for_legacy_kind("deepseek")?),
         SCHEME_NEWAPI_ACCOUNT => script_for(for_legacy_kind("newapi")?),
         SCHEME_NEWAPI_KEY => script_for(key_usage_for_legacy_kind("newapi")?),
+        SCHEME_OPENAI_BILLING_KEY => openai_billing_script().to_string(),
         // The Go account script is the per-key script: it answers with the
         // key's own metering periods and needs nothing but `{{apiKey}}`.
         SCHEME_OPENCODE_GO_KEY => script_for(for_legacy_kind("opencode-go")?),
@@ -144,6 +147,14 @@ pub fn key_schemes() -> Vec<QueryScheme> {
                 CredentialRequirement::AccessToken,
                 CredentialRequirement::UserId,
             ],
+            supports_windows: false,
+        },
+        QueryScheme {
+            id: SCHEME_OPENAI_BILLING_KEY,
+            scope: SCOPE_KEY,
+            label_key: "querySchemes.openAiBillingKey",
+            description_key: "querySchemes.openAiBillingKeyDescription",
+            credentials: &[CredentialRequirement::ApiKey],
             supports_windows: false,
         },
         QueryScheme {
@@ -357,6 +368,7 @@ mod tests {
             [
                 SCHEME_NEWAPI_KEY,
                 SCHEME_NEWAPI_ACCOUNT,
+                SCHEME_OPENAI_BILLING_KEY,
                 SCHEME_OPENCODE_GO_KEY,
                 SCHEME_COMMAND_CODE_KEY,
                 SCHEME_DEEPSEEK_ACCOUNT,
@@ -369,6 +381,7 @@ mod tests {
         assert!(scheme_for(SCOPE_KEY, SCHEME_DEEPSEEK_ACCOUNT).is_some());
         assert!(scheme_for(SCOPE_KEY, SCHEME_NEWAPI_ACCOUNT).is_some());
         assert!(scheme_for(SCOPE_KEY, SCHEME_NEWAPI_KEY).is_some());
+        assert!(scheme_for(SCOPE_KEY, SCHEME_OPENAI_BILLING_KEY).is_some());
         assert!(scheme_for(SCOPE_KEY, SCHEME_OPENCODE_GO_KEY).is_some());
         assert!(scheme_for(SCOPE_KEY, SCHEME_COMMAND_CODE_KEY).is_some());
         assert!(scheme_for(SCOPE_ACCOUNT, "opencode-go-account").is_none());
@@ -455,6 +468,9 @@ mod tests {
 
         let account = scheme_script(SCHEME_NEWAPI_ACCOUNT).expect("newapi account script");
         assert_eq!(recognise_key_scheme(&account), Some(SCHEME_NEWAPI_ACCOUNT));
+
+        let billing = scheme_script(SCHEME_OPENAI_BILLING_KEY).expect("openai billing script");
+        assert_eq!(recognise_key_scheme(&billing), Some(SCHEME_OPENAI_BILLING_KEY));
     }
 
     #[test]

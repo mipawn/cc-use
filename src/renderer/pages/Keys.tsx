@@ -367,9 +367,17 @@ export default function Keys() {
     const usage = key.cachedUsage
     const windows = usage?.windows ?? []
     const isAccountBalanceScheme = key.queryConfig?.schemeId === 'newapi-account'
-    const remainingText = usage ? formatAccountAmount(usage.remaining, usage.unit) : null
+    const remainingText = usage
+      ? usage.isUnlimited
+        ? t('querySchemes.resultUnlimited')
+        : formatAccountAmount(usage.remaining, usage.unit)
+      : null
     const totalText =
-      !isAccountBalanceScheme && usage && usage.total !== null && usage.total !== undefined
+      !isAccountBalanceScheme &&
+      !usage?.isUnlimited &&
+      usage &&
+      usage.total !== null &&
+      usage.total !== undefined
         ? formatAccountAmount(usage.total, usage.unit)
         : null
 

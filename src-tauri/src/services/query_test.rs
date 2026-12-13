@@ -136,6 +136,15 @@ where
             // The same reporting rule the saved refresh runs, windows
             // included: a per-key metering answer is a real answer.
             let finalized = usage_service::finalize_key_usage(usage)?;
+            if finalized.is_valid == Some(false) {
+                let message = finalized
+                    .invalid_message
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or("查询返回无效结果");
+                return Err(message.to_string());
+            }
             Ok(DraftAnswer {
                 data: Some(usage_data(&finalized)),
                 error: None,
@@ -562,6 +571,30 @@ mod tests {
         assert!(result.usage.is_none());
         assert!(!result.is_valid);
         assert_eq!(result.error.as_deref(), Some("服务报告密钥不可用"));
+    }
+
+    #[tokio::test]
+    async fn a_key_draft_relays_the_openai_billing_error_reason() {
+        let mut input = input(
+            "key",
+            &query_schemes::scheme_script(query_schemes::SCHEME_OPENAI_BILLING_KEY)
+                .expect("openai billing script"),
+        );
+        input.api_key = Some("sk-draft".to_string());
+
+        let result = run_draft_query_test(&input, None, move |_request: ScriptRequest| {
+            Box::pin(async move {
+                Ok(serde_json::json!({
+                    "error": { "message": "boom", "type": "new_api_error" }
+                }))
+            }) as SentFuture
+        })
+        .await
+        .expect("a domain answer");
+
+        assert!(result.usage.is_none());
+        assert!(!result.is_valid);
+        assert_eq!(result.error.as_deref(), Some("boom"));
     }
 
     #[tokio::test]

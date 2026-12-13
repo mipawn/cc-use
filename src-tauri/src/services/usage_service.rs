@@ -120,6 +120,9 @@ fn vars_for(key: &ApiKey, provider: &Provider) -> query_script::ScriptVars {
 pub(super) fn finalize_key_usage(
     usage: query_script::AccountUsage,
 ) -> Result<query_script::AccountUsage, String> {
+    if usage.is_valid == Some(false) {
+        return Ok(usage);
+    }
     let reported = usage.remaining.is_some()
         || usage.total.is_some()
         || usage.used.is_some()
@@ -298,6 +301,7 @@ mod tests {
     fn the_shipped_metering_and_deepseek_schemes_resolve_for_keys() {
         let provider = provider();
         for scheme_id in [
+            query_schemes::SCHEME_OPENAI_BILLING_KEY,
             query_schemes::SCHEME_OPENCODE_GO_KEY,
             query_schemes::SCHEME_COMMAND_CODE_KEY,
             query_schemes::SCHEME_DEEPSEEK_ACCOUNT,
@@ -392,6 +396,23 @@ mod tests {
         let message = finalize_key_usage(query_script::AccountUsage::default())
             .expect_err("no quota reported");
         assert_eq!(message, "查询未返回当前密钥的额度");
+    }
+
+    #[test]
+    fn an_explicit_invalid_key_answer_preserves_its_invalid_message() {
+        let usage = query_script::AccountUsage {
+            is_valid: Some(false),
+            invalid_message: Some("boom".to_string()),
+            ..Default::default()
+        };
+
+        let finalized = finalize_key_usage(usage).expect("explicit invalidation is preserved");
+        assert_eq!(finalized.is_valid, Some(false));
+        assert_eq!(finalized.invalid_message.as_deref(), Some("boom"));
+
+        let env = envelope(finalized);
+        assert_eq!(env["isValid"], false);
+        assert_eq!(env["invalidMessage"], "boom");
     }
 
     /// The envelope keeps the windows for the renderer and still parses as the

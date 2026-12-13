@@ -290,6 +290,80 @@ pub fn command_code_script() -> &'static str {
     COMMAND_CODE
 }
 
+/// OpenAI-compatible billing endpoints (`/v1/dashboard/billing/subscription`
+/// + `/v1/dashboard/billing/usage`), supported by New API / One API relays
+/// including sites whose `/api/*` routes are WAF-gated.
+pub const OPENAI_BILLING: &str = r#"({
+  requests: {
+    subscription: {
+      url: "{{baseUrl}}/v1/dashboard/billing/subscription",
+      method: "GET",
+      headers: { Authorization: "Bearer {{apiKey}}" }
+    },
+    usage: {
+      url: "{{baseUrl}}/v1/dashboard/billing/usage",
+      method: "GET",
+      headers: { Authorization: "Bearer {{apiKey}}" },
+      optional: true
+    }
+  },
+  extractor: function (responses) {
+    var sub = responses.subscription
+    if (sub == null || typeof sub !== "object" || Array.isArray(sub)) {
+      return { isValid: false, invalidMessage: "响应中没有订阅额度信息" }
+    }
+    if (sub.error) {
+      var msg = (typeof sub.error === "object" && sub.error.message != null)
+        ? String(sub.error.message)
+        : String(sub.error)
+      return { isValid: false, invalidMessage: msg || "查询订阅额度失败" }
+    }
+    var rawLimit = sub.hard_limit_usd != null
+      ? sub.hard_limit_usd
+      : (sub.system_hard_limit_usd != null ? sub.system_hard_limit_usd : sub.soft_limit_usd)
+    var limit = rawLimit == null ? NaN : Number(rawLimit)
+    if (!isFinite(limit)) {
+      return { isValid: false, invalidMessage: "响应中没有有效的 hard_limit_usd" }
+    }
+    var usageResp = responses.usage
+    var used = null
+    if (usageResp != null && typeof usageResp === "object" && !Array.isArray(usageResp)
+        && !usageResp.error && usageResp.total_usage != null) {
+      var rawUsed = Number(usageResp.total_usage)
+      if (isFinite(rawUsed)) {
+        used = rawUsed / 100
+      }
+    }
+    var isUnlimited = limit >= 100000000
+    var expireAt = null
+    if (sub.access_until != null) {
+      var sec = Number(sub.access_until)
+      if (isFinite(sec) && sec > 0) {
+        var date = new Date(sec * 1000)
+        if (!isNaN(date.getTime())) {
+          expireAt = date.toISOString()
+        }
+      }
+    }
+    if (isUnlimited) {
+      return { used: used, unit: "USD", isUnlimited: true, expireAt: expireAt }
+    }
+    return {
+      total: limit,
+      used: used,
+      remaining: used != null ? Math.max(0, limit - used) : limit,
+      unit: "USD",
+      isUnlimited: false,
+      expireAt: expireAt
+    }
+  }
+})"#;
+
+/// The whole OpenAI-compatible billing script, as the catalogue ships it.
+pub fn openai_billing_script() -> &'static str {
+    OPENAI_BILLING
+}
+
 /// Look up a service's query by the id the stored columns used.
 pub fn for_legacy_kind(kind: &str) -> Option<&'static AccountScript> {
     match kind {
@@ -702,5 +776,122 @@ mod tests {
         assert!(script.contains("remaining: quota / 500000"));
         assert!(!script.contains("used_quota"));
         assert!(!script.contains("total:"));
+    }
+
+    #[test]
+    fn openai_billing_script_resolves_into_subscription_and_optional_usage() {
+        let resolved = crate::services::query_script::resolve_requests(
+            openai_billing_script(),
+            &crate::services::query_script::ScriptVars {
+                base_url: "https://relay.example.com".to_string(),
+                api_key: Some("sk-fixture".to_string()),
+                ..Default::default()
+            },
+            &crate::services::query_script::ScriptLimits::default(),
+        )
+        .expect("the shipped openai-billing script resolves");
+
+        let crate::services::query_script::ResolvedRequests::Many(named) = resolved else {
+            panic!("OpenAI billing resolves to Many");
+        };
+        assert_eq!(named.len(), 2);
+        let subscription = &named["subscription"].request;
+        assert_eq!(
+            subscription.url,
+            "https://relay.example.com/v1/dashboard/billing/subscription"
+        );
+        assert_eq!(
+            subscription.headers.get("Authorization").map(String::as_str),
+            Some("Bearer sk-fixture")
+        );
+        assert!(!named["subscription"].optional);
+
+        let usage = &named["usage"].request;
+        assert_eq!(
+            usage.url,
+            "https://relay.example.com/v1/dashboard/billing/usage"
+        );
+        assert_eq!(
+            usage.headers.get("Authorization").map(String::as_str),
+            Some("Bearer sk-fixture")
+        );
+        assert!(named["usage"].optional);
+    }
+
+    #[test]
+    fn openai_billing_extractor_parses_limited_unlimited_and_error_responses() {
+        use std::collections::BTreeMap;
+
+        let run = |sub: serde_json::Value, usage: Option<serde_json::Value>| {
+            crate::services::query_script::run_extractor_many(
+                openai_billing_script(),
+                &crate::services::query_script::ScriptVars::default(),
+                &BTreeMap::from([
+                    ("subscription".to_string(), Some(sub)),
+                    ("usage".to_string(), usage),
+                ]),
+                &crate::services::query_script::ScriptLimits::default(),
+            )
+            .expect("extractor runs")
+        };
+
+        let limited = run(
+            serde_json::json!({
+                "object": "billing_subscription",
+                "hard_limit_usd": 100.0,
+                "access_until": 1767225600
+            }),
+            Some(serde_json::json!({
+                "object": "list",
+                "total_usage": 2550.0
+            })),
+        );
+        assert_eq!(limited.total, Some(100.0));
+        assert_eq!(limited.used, Some(25.5));
+        assert_eq!(limited.remaining, Some(74.5));
+        assert_eq!(limited.unit.as_deref(), Some("USD"));
+        assert_eq!(limited.is_unlimited, Some(false));
+        assert_eq!(
+            limited.expire_at.as_deref(),
+            Some("2026-01-01T00:00:00.000Z")
+        );
+
+        let unlimited = run(
+            serde_json::json!({
+                "object": "billing_subscription",
+                "hard_limit_usd": 100000000,
+                "access_until": 0
+            }),
+            Some(serde_json::json!({
+                "object": "list",
+                "total_usage": 1234.0
+            })),
+        );
+        assert_eq!(unlimited.is_unlimited, Some(true));
+        assert_eq!(unlimited.used, Some(12.34));
+        assert_eq!(unlimited.remaining, None);
+        assert_eq!(unlimited.total, None);
+        assert_eq!(unlimited.unit.as_deref(), Some("USD"));
+        assert_eq!(unlimited.expire_at, None);
+
+        let without_usage = run(
+            serde_json::json!({
+                "object": "billing_subscription",
+                "hard_limit_usd": 100.0
+            }),
+            None,
+        );
+        assert_eq!(without_usage.total, Some(100.0));
+        assert_eq!(without_usage.used, None);
+        assert_eq!(without_usage.remaining, Some(100.0));
+
+        let errored = run(
+            serde_json::json!({
+                "error": { "message": "boom", "type": "new_api_error" }
+            }),
+            None,
+        );
+        assert_eq!(errored.is_valid, Some(false));
+        assert_eq!(errored.invalid_message.as_deref(), Some("boom"));
     }
 }

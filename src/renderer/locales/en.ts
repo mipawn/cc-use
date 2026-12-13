@@ -744,6 +744,9 @@ export default {
   querySchemes: {
     deepseekAccount: 'DeepSeek account balance',
     newApiAccount: 'New API account quota',
+    openAiBillingKey: 'OpenAI-compatible billing (/v1/dashboard/billing)',
+    openAiBillingKeyDescription:
+      'Uses this API key to query /v1/dashboard/billing quota and usage; works on New API / One API sites that WAF-gate /api/*',
     openCodeGoKey: 'OpenCode key quota',
     commandCodeKey: 'Command Code key quota',
     openCodeGoKeyDescription:
