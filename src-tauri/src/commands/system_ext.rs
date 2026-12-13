@@ -23,8 +23,7 @@ type DbState<'a> = State<'a, Arc<Mutex<Database>>>;
 // Auto-launch
 // ---------------------------------------------------------------------------
 
-#[tauri::command]
-pub fn auto_launch_is_enabled(db: DbState<'_>) -> Result<bool, String> {
+fn auto_launch_is_enabled_inner(db: &Arc<Mutex<Database>>) -> Result<bool, String> {
     // Trust the OS as source of truth when available — if the login item got
     // removed out-of-band (user deleted it from System Settings) we want the
     // UI to reflect that immediately rather than reading a stale DB flag.
@@ -56,8 +55,10 @@ pub fn auto_launch_is_enabled(db: DbState<'_>) -> Result<bool, String> {
     }
 }
 
-#[tauri::command]
-pub fn auto_launch_set_enabled(db: DbState<'_>, enabled: bool) -> Result<bool, String> {
+fn auto_launch_set_enabled_inner(
+    db: &Arc<Mutex<Database>>,
+    enabled: bool,
+) -> Result<bool, String> {
     if enabled {
         auto_launch::enable()?;
     } else {
@@ -70,6 +71,22 @@ pub fn auto_launch_set_enabled(db: DbState<'_>, enabled: bool) -> Result<bool, S
         );
     }
     Ok(enabled)
+}
+
+#[tauri::command]
+pub async fn auto_launch_is_enabled(db: DbState<'_>) -> Result<bool, String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || auto_launch_is_enabled_inner(&db))
+        .await
+        .map_err(|e| format!("auto-launch status task failed: {}", e))?
+}
+
+#[tauri::command]
+pub async fn auto_launch_set_enabled(db: DbState<'_>, enabled: bool) -> Result<bool, String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || auto_launch_set_enabled_inner(&db, enabled))
+        .await
+        .map_err(|e| format!("auto-launch update task failed: {}", e))?
 }
 
 // ---------------------------------------------------------------------------

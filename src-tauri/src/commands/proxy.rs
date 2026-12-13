@@ -163,8 +163,11 @@ pub async fn proxy_restart_inner(db: &Arc<Mutex<Database>>) -> Result<(), String
 }
 
 #[tauri::command]
-pub fn proxy_status(db: State<'_, Arc<Mutex<Database>>>) -> Result<ProxyStatus, String> {
-    proxy_status_inner(&*db)
+pub async fn proxy_status(db: State<'_, Arc<Mutex<Database>>>) -> Result<ProxyStatus, String> {
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || proxy_status_inner(&db))
+        .await
+        .map_err(|e| format!("proxy status task failed: {}", e))?
 }
 
 pub fn proxy_status_inner(db: &Arc<Mutex<Database>>) -> Result<ProxyStatus, String> {
