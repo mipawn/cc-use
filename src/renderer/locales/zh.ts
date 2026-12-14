@@ -702,9 +702,6 @@ export default {
   querySchemes: {
     deepseekAccount: 'DeepSeek 账户余额',
     newApiAccount: 'New API 账户额度',
-    openAiBillingKey: 'OpenAI 兼容计费 (/v1/dashboard/billing)',
-    openAiBillingKeyDescription:
-      '用 API 密钥查询 /v1/dashboard/billing 额度与已用金额，适合 /api/* 启用 WAF 拦截的 New API / One API 站点',
     openCodeGoKey: 'OpenCode 密钥额度',
     commandCodeKey: 'Command Code 密钥额度',
     openCodeGoKeyDescription: '用该密钥查询 OpenCode 的剩余额度与 5 小时 / 每周 / 每月用量',
@@ -891,6 +888,8 @@ export default {
     refreshQuotaFailed: '刷新额度失败',
     refreshAllQuotas: '刷新全部额度',
     refreshAllQuotasSuccess: '已刷新 {{count}} 把密钥的额度',
+    refreshAllQuotasPartial:
+      '已刷新 {{count}} / {{total}} 把密钥。请单独刷新失败的密钥，查看原因或完成站点验证。',
     queryScriptRequired: '请填写额度查询脚本，或关闭额度查询',
     usageConfig: '额度查询配置',
     quotaSection: '密钥额度',

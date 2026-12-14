@@ -568,6 +568,25 @@ it('does not flag a command-code script: it is a legitimate per-key target', asy
   expect(onSave.mock.calls[0][0].queryConfig).toEqual({ enabled: true, schemeId: 'custom' })
 })
 
+it('uses the provider proxy when testing a draft balance query', async () => {
+  await render(
+    'edit',
+    {
+      ...sourceKey(),
+      usageScript: KEY_SCHEME_SCRIPT,
+      queryConfig: { enabled: true, schemeId: 'newapi-key' },
+    },
+    vi.fn(),
+    { ...presetProvider, httpProxy: 'http://localhost:9999' },
+  )
+  await openTab('keys.quotaSection')
+  await clickButton('querySchemes.test')
+  await settleQueryResult()
+  expect(apiMock.testDraft).toHaveBeenCalledWith(
+    expect.objectContaining({ script: KEY_SCHEME_SCRIPT, httpProxy: 'http://localhost:9999' }),
+  )
+})
+
 it('tests the draft with this key only and shows the answer', async () => {
   await render('edit', sourceKey())
   await openTab('keys.quotaSection')

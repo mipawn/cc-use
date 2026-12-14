@@ -294,7 +294,13 @@ export default function Keys() {
       const successCount = results.filter(
         (res) => res.status === 'fulfilled' && !res.value.error && res.value.isValid !== false,
       ).length
-      message.success(t('keys.refreshAllQuotasSuccess', { count: successCount }))
+      if (successCount === results.length) {
+        message.success(t('keys.refreshAllQuotasSuccess', { count: successCount }))
+      } else {
+        message.warning(
+          t('keys.refreshAllQuotasPartial', { count: successCount, total: results.length }),
+        )
+      }
     } finally {
       setRefreshingKeyIds((prev) => {
         const next = new Set(prev)

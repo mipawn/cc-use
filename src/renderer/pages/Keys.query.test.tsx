@@ -175,6 +175,22 @@ describe('Keys workspace quota queries', () => {
     })
   })
 
+  it('warns when a bulk refresh cannot complete site verification', async () => {
+    mocks.keys[0] = {
+      ...mocks.keys[0],
+      usageScript: 'enabled',
+      queryConfig: { enabled: true, schemeId: 'newapi-key' },
+    }
+    mocks.keyRefresh.mockRejectedValueOnce(new Error('verification cancelled'))
+    await withPage(async (container) => {
+      const button = [...container.querySelectorAll('button')].find((item) =>
+        item.textContent?.includes('keys.refreshAllQuotas'),
+      )!
+      await act(async () => button.click())
+      expect(mocks.warning).toHaveBeenCalledWith('keys.refreshAllQuotasPartial')
+    })
+  })
+
   it('renders key-level multi-window periods and supports Refresh All Quotas', async () => {
     mocks.keys[0] = {
       ...mocks.keys[0],
@@ -254,7 +270,7 @@ describe('Keys workspace quota queries', () => {
         id: 'key-unlimited',
         alias: 'unlimited-key',
         usageScript: 'enabled',
-        queryConfig: { enabled: true, schemeId: 'openai-billing-key' },
+        queryConfig: { enabled: true, schemeId: 'newapi-key' },
         cachedUsage: {
           remaining: null,
           total: null,

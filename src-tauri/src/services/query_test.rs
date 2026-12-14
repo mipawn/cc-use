@@ -30,7 +30,7 @@ pub(crate) type FallbackCredential = Option<String>;
 
 /// Run one draft test. `send` is the injectable HTTP seam: tests stay
 /// offline by faking it, and the command wires the real transport — the
-/// standard `balance_service::send` over the draft-shaped provider below, so
+/// standard `balance_service::QueryTransport` over the draft-shaped provider below, so
 /// a draft sends through the same proxy-aware client a saved refresh would.
 ///
 /// Unknown scope rejects: there is no defensible envelope for it.
@@ -571,30 +571,6 @@ mod tests {
         assert!(result.usage.is_none());
         assert!(!result.is_valid);
         assert_eq!(result.error.as_deref(), Some("服务报告密钥不可用"));
-    }
-
-    #[tokio::test]
-    async fn a_key_draft_relays_the_openai_billing_error_reason() {
-        let mut input = input(
-            "key",
-            &query_schemes::scheme_script(query_schemes::SCHEME_OPENAI_BILLING_KEY)
-                .expect("openai billing script"),
-        );
-        input.api_key = Some("sk-draft".to_string());
-
-        let result = run_draft_query_test(&input, None, move |_request: ScriptRequest| {
-            Box::pin(async move {
-                Ok(serde_json::json!({
-                    "error": { "message": "boom", "type": "new_api_error" }
-                }))
-            }) as SentFuture
-        })
-        .await
-        .expect("a domain answer");
-
-        assert!(result.usage.is_none());
-        assert!(!result.is_valid);
-        assert_eq!(result.error.as_deref(), Some("boom"));
     }
 
     #[tokio::test]

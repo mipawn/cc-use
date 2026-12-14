@@ -58,6 +58,9 @@ rquickjs = { version = "0.13.0", features = ["full"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7"
+# Use the same WebKit bindings as Tauri to keep authorization out of page scripts.
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSURLRequest"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "objc2-app-kit", "WKWebView", "WKNavigation"] }
 
 [dev-dependencies]
 tempfile = "3"

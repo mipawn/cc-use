@@ -60,13 +60,10 @@ pub(super) async fn run(
     vars: &ScriptVars,
 ) -> Result<AccountUsage, String> {
     let limits = ScriptLimits::default();
-    run_with(
-        &provider.base_url,
-        script,
-        vars,
-        &limits,
-        |request| async move { send(provider, &request).await },
-    )
+    let transport = QueryTransport::new(provider, script, None);
+    run_with(&provider.base_url, script, vars, &limits, |request| {
+        transport.send(request)
+    })
     .await
 }
 
@@ -247,20 +244,85 @@ fn aggregate_responses(
     Ok(responses)
 }
 
-/// The HTTP seam: parser errors and non-2xx become the failure message the
-/// refresh or the draft test reports. Shared by both scopes; pub(crate) so
-/// the draft-test command can wire the same transport to draft values.
-pub(crate) async fn send(provider: &Provider, request: &ScriptRequest) -> Result<Value, String> {
-    let mut outgoing = crate::services::http_client::outbound_client_for_provider(Some(provider))?
+/// Only the AnyRouter account endpoint has a verified interactive path.
+/// Other schemes keep their own transport, including custom scripts.
+pub(crate) struct QueryTransport<'a> {
+    provider: &'a Provider,
+    #[cfg(target_os = "macos")]
+    verification_app: Option<&'a tauri::AppHandle>,
+}
+
+impl<'a> QueryTransport<'a> {
+    pub(crate) fn new(
+        provider: &'a Provider,
+        script: &str,
+        app: Option<&'a tauri::AppHandle>,
+    ) -> Self {
+        #[cfg(not(target_os = "macos"))]
+        let _ = (app, script);
+        Self {
+            provider,
+            #[cfg(target_os = "macos")]
+            verification_app: app.filter(|_| {
+                super::quota_verification::is_anyrouter_account(&provider.base_url, script)
+            }),
+        }
+    }
+
+    pub(crate) async fn send(&self, request: ScriptRequest) -> Result<Value, String> {
+        #[cfg(target_os = "macos")]
+        if let Some(app) = self.verification_app {
+            // The account token must never follow a redirect.
+            let client = super::http_client::outbound_client_builder_for_proxy(
+                self.provider.http_proxy.as_deref(),
+            )?
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(30))
+            .user_agent(concat!("cc-use/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|_| "无法创建 AnyRouter 额度查询客户端".to_string())?;
+            let account = match send_http(&client, &request).await? {
+                QueryResponse::Json(value) => value,
+                QueryResponse::Challenge => {
+                    super::quota_verification::retry(app, self.provider, request).await?
+                }
+            };
+            return super::quota_verification::account_balance_fields(account);
+        }
+        let client = super::http_client::outbound_client_for_provider(Some(self.provider))?;
+        match send_http(&client, &request).await? {
+            QueryResponse::Json(value) => Ok(value),
+            QueryResponse::Challenge => {
+                Err("站点要求 WAF / 人机验证，当前查询无法直接获取额度".into())
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+enum QueryResponse {
+    Json(Value),
+    Challenge,
+}
+
+async fn send_http(
+    client: &reqwest::Client,
+    request: &ScriptRequest,
+) -> Result<QueryResponse, String> {
+    let mut outgoing = client
         .get(&request.url)
         .header("Content-Type", "application/json");
     for (name, value) in &request.headers {
         outgoing = outgoing.header(name, value);
     }
 
-    let response = outgoing.send().await.map_err(|e| e.to_string())?;
-    if !response.status().is_success() {
-        return Err(format!("HTTP {}", response.status().as_u16()));
+    let response = outgoing
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?;
+    let status = response.status();
+    if !status.is_success() && !matches!(status.as_u16(), 403 | 503) {
+        return Err(format!("HTTP {}", status.as_u16()));
     }
 
     let content_type = response
@@ -274,10 +336,27 @@ pub(crate) async fn send(provider: &Provider, request: &ScriptRequest) -> Result
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
     let has_waf_signal = has_waf_headers(response.headers());
-    let bytes = response.bytes().await.map_err(|e| e.to_string())?;
+    let mut response = response;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| e.without_url().to_string())?
+    {
+        if bytes.len() + chunk.len() > MAX_BODY_BYTES {
+            return Err("响应体过大，超出解析限制".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
     let body = decode_response_body(content_encoding.as_deref(), &bytes)?;
-    parse_json_response(content_type.as_deref(), has_waf_signal, &body)
+    match parse_json_response(content_type.as_deref(), has_waf_signal, &body) {
+        Ok(QueryResponse::Challenge) => Ok(QueryResponse::Challenge),
+        _ if !status.is_success() => Err(format!("HTTP {}", status.as_u16())),
+        result => result,
+    }
 }
+
+pub(super) const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 fn has_waf_headers(headers: &reqwest::header::HeaderMap) -> bool {
     if headers.contains_key("x-tengine-error") || headers.contains_key("cf-mitigated") {
@@ -298,7 +377,6 @@ fn has_waf_headers(headers: &reqwest::header::HeaderMap) -> bool {
 fn decode_response_body(content_encoding: Option<&str>, bytes: &[u8]) -> Result<String, String> {
     use std::io::Read;
 
-    const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
     let encoding = content_encoding
         .map(|value| value.trim().to_ascii_lowercase())
         .unwrap_or_default();
@@ -344,9 +422,9 @@ fn parse_json_response(
     content_type: Option<&str>,
     has_waf_signal: bool,
     body: &str,
-) -> Result<Value, String> {
+) -> Result<QueryResponse, String> {
     match serde_json::from_str::<Value>(body) {
-        Ok(value) => Ok(value),
+        Ok(value) => Ok(QueryResponse::Json(value)),
         Err(err) => {
             let is_html = content_type
                 .map(|ct| ct.to_ascii_lowercase().contains("text/html"))
@@ -359,10 +437,7 @@ fn parse_json_response(
                     || body.contains("Just a moment")
                     || body.contains("challenge"));
             if is_html && (has_waf_signal || body_waf_hint) {
-                return Err(
-                    "服务端返回了 HTML 验证/拦截页（触发了站点 WAF / 人机验证），无法直接通过当前接口查询额度；若站点放行 /v1/*，可尝试切换为「OpenAI 兼容计费」方案"
-                        .to_string(),
-                );
+                return Ok(QueryResponse::Challenge);
             }
             if is_html {
                 return Err(
@@ -840,21 +915,23 @@ mod tests {
         )
         .expect("valid json parses");
 
+        let QueryResponse::Json(value) = value else {
+            panic!("valid JSON must not trigger verification");
+        };
         assert_eq!(value["success"], true);
         assert_eq!(value["data"]["quota"], 500000);
     }
 
     #[test]
     fn parse_json_response_reports_waf_html_challenge_clearly() {
-        let error = parse_json_response(
+        let response = parse_json_response(
             Some("text/html; charset=utf-8"),
             true,
             "<html><script>var arg1='ABC123';</script></html>",
         )
-        .unwrap_err();
+        .unwrap();
 
-        assert!(error.contains("WAF / 人机验证"));
-        assert!(!error.contains("error decoding response body"));
+        assert!(matches!(response, QueryResponse::Challenge));
     }
 
     #[test]

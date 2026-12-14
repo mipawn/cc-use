@@ -11,4 +11,6 @@ pub mod model_catalog;
 pub mod models_dev;
 pub mod query_script;
 pub mod query_test;
+#[cfg(target_os = "macos")]
+mod quota_verification;
 pub mod usage_service;

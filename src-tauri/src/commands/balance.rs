@@ -198,6 +198,7 @@ pub fn query_schemes(scope: Option<String>) -> Result<Vec<Value>, String> {
 /// spans an await.
 #[tauri::command]
 pub async fn query_test(
+    app: tauri::AppHandle,
     db: State<'_, Arc<Mutex<Database>>>,
     input: QueryTestInput,
 ) -> Result<QueryTestResult, String> {
@@ -230,10 +231,11 @@ pub async fn query_test(
     // The transport closes over the draft's own provider shape, so a draft
     // resolves and sends through the same proxy-aware client a saved refresh
     // would use.
-    let transport_provider = crate::services::query_test::draft_provider(&input)?;
-    crate::services::query_test::run_draft_query_test(&input, fallback_credential, move |request| {
-        let provider = transport_provider.clone();
-        async move { crate::services::balance_service::send(&provider, &request).await }
+    let provider = crate::services::query_test::draft_provider(&input)?;
+    let transport =
+        crate::services::balance_service::QueryTransport::new(&provider, &input.script, Some(&app));
+    crate::services::query_test::run_draft_query_test(&input, fallback_credential, |request| {
+        transport.send(request)
     })
     .await
 }
@@ -247,6 +249,7 @@ pub async fn query_test(
 /// the await makes the answer old news for the fresh configuration.
 #[tauri::command]
 pub async fn key_usage_refresh(
+    app: tauri::AppHandle,
     db: State<'_, Arc<Mutex<Database>>>,
     key_id: String,
 ) -> Result<Value, String> {
@@ -272,7 +275,9 @@ pub async fn key_usage_refresh(
     );
     let effective_script = crate::services::usage_service::effective_key_script(&key);
 
-    let result = crate::services::usage_service::refresh_key_usage(&key, &provider).await;
+    let result =
+        crate::services::usage_service::refresh_key_usage_with_app(&key, &provider, Some(&app))
+            .await;
 
     if let Ok(ref res) = result {
         if res.get("error").is_some_and(|value| !value.is_null())

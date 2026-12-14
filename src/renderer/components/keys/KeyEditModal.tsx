@@ -175,13 +175,20 @@ export default function KeyEditModal({
         baseUrl: currentProvider?.baseUrl ?? '',
         script: input.script,
       }
+      if (currentProvider?.httpProxy) draft.httpProxy = currentProvider.httpProxy
       if (apiKeyValue) draft.apiKey = apiKeyValue
       if (accessToken.trim()) draft.accessToken = accessToken.trim()
       if (accountUserId.trim()) draft.userId = accountUserId.trim()
       return getApi().balance.testDraft(draft)
     },
     // The provider address shapes the same draft the editor holds.
-    [currentProvider?.baseUrl, draftKeyValue, accessToken, accountUserId],
+    [
+      currentProvider?.baseUrl,
+      currentProvider?.httpProxy,
+      draftKeyValue,
+      accessToken,
+      accountUserId,
+    ],
   )
 
   const initializedDraft = useRef('')

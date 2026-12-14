@@ -28,6 +28,14 @@ pub fn effective_key_script(key: &ApiKey) -> Option<String> {
 
 /// Run a key's own quota query.
 pub async fn refresh_key_usage(key: &ApiKey, provider: &Provider) -> Result<Value, String> {
+    refresh_key_usage_with_app(key, provider, None).await
+}
+
+pub(crate) async fn refresh_key_usage_with_app(
+    key: &ApiKey,
+    provider: &Provider,
+    app: Option<&tauri::AppHandle>,
+) -> Result<Value, String> {
     let config = query_schemes::effective_query_config(
         key.query_config.as_ref(),
         key.usage_script
@@ -46,16 +54,13 @@ pub async fn refresh_key_usage(key: &ApiKey, provider: &Provider) -> Result<Valu
     };
 
     let vars = vars_for(key, provider);
-    let limits = ScriptLimits::default();
-    let resolved = balance_service::resolve(&script, &vars, &limits)?;
-
-    let usage = balance_service::execute(
+    let transport = balance_service::QueryTransport::new(provider, &script, app);
+    let usage = balance_service::run_with(
         &provider.base_url,
         &script,
         &vars,
-        &limits,
-        resolved,
-        |request| async move { balance_service::send(provider, &request).await },
+        &ScriptLimits::default(),
+        |request| transport.send(request),
     )
     .await?;
 
@@ -301,7 +306,6 @@ mod tests {
     fn the_shipped_metering_and_deepseek_schemes_resolve_for_keys() {
         let provider = provider();
         for scheme_id in [
-            query_schemes::SCHEME_OPENAI_BILLING_KEY,
             query_schemes::SCHEME_OPENCODE_GO_KEY,
             query_schemes::SCHEME_COMMAND_CODE_KEY,
             query_schemes::SCHEME_DEEPSEEK_ACCOUNT,

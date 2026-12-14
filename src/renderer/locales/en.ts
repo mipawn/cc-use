@@ -744,9 +744,6 @@ export default {
   querySchemes: {
     deepseekAccount: 'DeepSeek account balance',
     newApiAccount: 'New API account quota',
-    openAiBillingKey: 'OpenAI-compatible billing (/v1/dashboard/billing)',
-    openAiBillingKeyDescription:
-      'Uses this API key to query /v1/dashboard/billing quota and usage; works on New API / One API sites that WAF-gate /api/*',
     openCodeGoKey: 'OpenCode key quota',
     commandCodeKey: 'Command Code key quota',
     openCodeGoKeyDescription:
@@ -939,6 +936,8 @@ export default {
     refreshQuotaFailed: 'Failed to refresh quota',
     refreshAllQuotas: 'Refresh All Quotas',
     refreshAllQuotasSuccess: 'Refreshed quota for {{count}} keys',
+    refreshAllQuotasPartial:
+      'Refreshed {{count}} of {{total}} keys. Refresh failed keys individually to see details or complete site verification.',
     queryScriptRequired: 'Enter a quota query script or turn off quota queries',
     usageConfig: 'Quota Query Config',
     quotaSection: 'Key Quota',

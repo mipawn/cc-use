@@ -13,6 +13,10 @@ fn normalize_model_mapping(value: Option<&String>) -> Option<String> {
 }
 
 fn row_to_api_key(row: &rusqlite::Row) -> Result<ApiKey, rusqlite::Error> {
+    stored_api_key(row).map(without_retired_query)
+}
+
+fn stored_api_key(row: &rusqlite::Row) -> Result<ApiKey, rusqlite::Error> {
     // SELECT: id(0), provider_id(1), alias(2), value(3), priority(4),
     //         is_exhausted(5), is_active(6), config(7), usage_type(8),
     //         usage_url(9), usage_path(10), usage_headers(11),
@@ -63,6 +67,24 @@ fn row_to_api_key(row: &rusqlite::Row) -> Result<ApiKey, rusqlite::Error> {
         account_user_id: non_empty(row.get::<_, Option<String>>(20)?.as_deref()),
         custom_usage_script: non_empty(row.get::<_, Option<String>>(21)?.as_deref()),
     })
+}
+
+fn without_retired_query(mut key: ApiKey) -> ApiKey {
+    // v3.29.0 saved the built-in script alongside its scheme. Removing only
+    // the catalogue entry would still execute that snapshot as a fallback.
+    // Keep independent custom scripts parked and leave the stored row intact.
+    if key
+        .query_config
+        .as_ref()
+        .is_some_and(|c| c.scheme_id == "openai-billing-key")
+    {
+        key.query_config =
+            Some(crate::shared_runtime::query_schemes::QueryConfig::disabled_custom());
+        key.usage_script = key.custom_usage_script.clone();
+        key.cached_usage = None;
+        key.last_usage_checked_at = None;
+    }
+    key
 }
 
 /// Column list shared by every key read, in `row_to_api_key` order.
@@ -335,11 +357,12 @@ impl Database {
         // script or switch changed); and, when the credit the account query
         // borrows moved, the provider's account cache too.
         let transaction = self.conn.unchecked_transaction()?;
+        // Compare stored values before hiding retired schemes from the UI.
         let previous = transaction
             .prepare_cached(&format!(
                 "SELECT {API_KEY_COLUMNS} FROM api_keys WHERE id = ?1"
             ))?
-            .query_row([input.id.as_str()], row_to_api_key)
+            .query_row([input.id.as_str()], stored_api_key)
             .ok();
         // The borrow comparison must see the old table: a probe after the
         // update would read whatever the update just made.
@@ -349,11 +372,11 @@ impl Database {
             .transpose()?;
         transaction.execute(&sql, param_refs.as_slice())?;
 
-        let updated = transaction
+        let mut updated = transaction
             .prepare_cached(&format!(
                 "SELECT {API_KEY_COLUMNS} FROM api_keys WHERE id = ?1"
             ))?
-            .query_row([input.id.as_str()], row_to_api_key)?;
+            .query_row([input.id.as_str()], stored_api_key)?;
 
         if let Some(previous) = previous {
             // This key's own quota: a new credential value, script, scheme or
@@ -370,6 +393,8 @@ impl Database {
                      WHERE id = ?1",
                     [input.id.as_str()],
                 )?;
+                updated.cached_usage = None;
+                updated.last_usage_checked_at = None;
             }
 
             // The account query borrows the lowest-priority enabled, active
@@ -402,7 +427,7 @@ impl Database {
                 }
             }
         }
-        Ok(updated)
+        Ok(without_retired_query(updated))
     }
 
     pub fn api_key_delete(&self, id: &str) -> Result<(), rusqlite::Error> {
@@ -458,5 +483,49 @@ impl Database {
             )?;
         }
         self.api_key_list(provider_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retired_billing_snapshots_do_not_run_or_replace_custom_scripts() {
+        let db = Database::new_in_memory().unwrap();
+        db.conn.execute(
+            "INSERT INTO providers (id, name, base_url) VALUES ('p', 'relay', 'https://example.com')",
+            [],
+        ).unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO api_keys (id, provider_id, value, query_config, usage_script,
+             custom_usage_script, cached_usage, last_usage_checked_at)
+             VALUES ('k', 'p', 'fixture', ?1, 'retired', 'mine', ?2, 'previous')",
+                rusqlite::params![
+                    r#"{"schemeId":"openai-billing-key","enabled":true}"#,
+                    r#"{"remaining":50}"#,
+                ],
+            )
+            .unwrap();
+        let key = db.api_key_get("k").unwrap().unwrap();
+        assert!(!key.query_config.as_ref().unwrap().enabled);
+        assert_eq!(key.usage_script.as_deref(), Some("mine"));
+        assert_eq!(key.custom_usage_script.as_deref(), Some("mine"));
+        assert!(key.cached_usage.is_none());
+        assert!(key.last_usage_checked_at.is_none());
+
+        // The editor also posts the displayed query when just renaming a key.
+        let edit = serde_json::from_value(serde_json::json!({
+            "id": key.id, "alias": "renamed", "queryConfig": key.query_config,
+            "usageScript": key.usage_script,
+        })).unwrap();
+        let saved = db.api_key_update(&edit).unwrap();
+        let reloaded = db.api_key_get("k").unwrap().unwrap();
+        for item in [saved, reloaded] {
+            assert!(item.cached_usage.is_none());
+            assert!(item.last_usage_checked_at.is_none());
+            assert_eq!(item.custom_usage_script.as_deref(), Some("mine"));
+        }
     }
 }
