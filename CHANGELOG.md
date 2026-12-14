@@ -5,6 +5,17 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [3.29.0] - 2026-12-14
+
+### Added
+
+- **新增 OpenAI 兼容计费额度查询方案（`openai-billing-key`）**：通过 `/v1/dashboard/billing/subscription` 与可选的 `/v1/dashboard/billing/usage` 接口查询密钥额度与已用金额，适配 `/api/*` 启用 WAF 拦截但放行 `/v1/*` 的 New API / One API 站点；WAF 拦截报错文案同步补充方案切换引导。
+
+### Fixed
+
+- **修复进入设置页因同步调用开机启动检查导致卡死**：macOS 开机启动改用 LaunchAgent（`com.mipawn.cc-use` / `com.mipawn.cc-use.dev`），避免 `osascript` 查询 System Events 阻塞与 TCC 授权卡顿；将 `auto_launch_is_enabled`、`auto_launch_set_enabled` 与 `proxy_status` 改为异步后台线程执行。
+- **修复密钥级额度查询错误透传与无限额展示**：保留密钥级查询及草稿测试中脚本返回的 `isValid: false` 与 `invalidMessage` 错误原因，避免被通用空结果文案覆盖；密钥卡片在 `isUnlimited: true` 时正确展示「不限额度」而非占位符 `—`。
+
 ## [3.28.1] - 2026-12-11
 
 ### Fixed
