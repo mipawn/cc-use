@@ -17,8 +17,8 @@
 }
 
 .cardActiveDesktop {
-  border-color: var(--ant-color-success);
-  box-shadow: 0 0 0 1px var(--ant-color-success-border);
+  border-color: var(--color-accent-border);
+  box-shadow: 0 0 0 1px var(--color-accent-soft);
 }
 
 .header {

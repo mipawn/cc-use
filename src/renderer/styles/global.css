@@ -219,13 +219,6 @@ h3.ant-typography {
     background: color-mix(in srgb, var(--color-accent-primary) 86%, black);
   }
 
-  [data-theme='dark'] .ant-checkbox-checked .ant-checkbox-inner::after {
-    border-color: #05201b;
-  }
-  [data-theme='dark'] .ant-radio-checked .ant-radio-inner::after {
-    background-color: #05201b;
-  }
-
   .ant-tag {
     border-radius: 5px;
     font-size: 11px;

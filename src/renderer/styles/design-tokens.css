@@ -1,42 +1,38 @@
-/* Local desktop typography and Porcelain Mint workspace surfaces. No network fonts. */
+/* Local desktop typography and Clear Neutral & Crisp Cobalt workspace surfaces. No network fonts. */
 :root {
   --font-body:
     -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei',
     sans-serif;
   --font-display: var(--font-body);
   --font-mono: 'SFMono-Regular', 'SF Mono', Menlo, Consolas, monospace;
-  --color-accent-primary: var(--ant-color-primary, #0ea58e);
-  --color-accent-secondary: #0b8f7a;
-  --color-accent-soft: rgba(14, 165, 142, 0.1);
-  --color-accent-border: rgba(14, 165, 142, 0.26);
-  --color-accent-glow: rgba(14, 165, 142, 0.08);
-  --color-accent-pulse: rgba(14, 165, 142, 0.18);
-  --color-heatmap: #0ea58e;
-  --color-focus: rgba(14, 165, 142, 0.45);
-  --color-status-active: #0ea58e;
-  --color-status-inactive: #8c9d98;
-  --color-status-warning: #d9822b;
-  --color-status-danger: #e14d64;
-  --color-status-success: #0ea58e;
+  --color-accent-primary: var(--ant-color-primary, #005a9e);
+  --color-accent-secondary: #004880;
+  --color-accent-soft: rgba(0, 90, 158, 0.08);
+  --color-accent-border: rgba(0, 90, 158, 0.28);
+  --color-accent-glow: rgba(0, 90, 158, 0.07);
+  --color-accent-pulse: rgba(0, 90, 158, 0.16);
+  --color-heatmap: #005a9e;
+  --color-focus: rgba(0, 90, 158, 0.42);
+  --color-status-active: #16a34a;
+  --color-status-active-soft: rgba(22, 163, 74, 0.14);
+  --color-status-inactive: #949ba8;
+  --color-status-warning: #d97706;
+  --color-status-danger: #dc2626;
+  --color-status-success: #16a34a;
   --surface-elevated: #ffffff;
-  --surface-default: #f8fbfa;
-  --surface-sunken: #edf3f1;
-  --surface-sidebar: #f6f9f8;
-  --surface-nav-hover: rgba(16, 36, 32, 0.045);
+  --surface-default: #f9fafb;
+  --surface-sunken: #f1f3f6;
+  --surface-sidebar: #f7f8fa;
+  --surface-nav-hover: rgba(15, 23, 42, 0.045);
   --surface-nav-active: #ffffff;
-  --color-nav-active: #13201d;
-  --shadow-nav-active: 0 1px 3px rgba(16, 36, 32, 0.08), 0 0 0 1px rgba(16, 36, 32, 0.06);
-  --shadow-shell: 0 1px 3px rgba(16, 36, 32, 0.04), 0 0 0 1px rgba(16, 36, 32, 0.06);
-  --hero-grad: linear-gradient(
-    135deg,
-    rgba(14, 165, 142, 0.1) 0%,
-    rgba(14, 165, 142, 0.025) 55%,
-    transparent 100%
-  );
+  --color-nav-active: #181a20;
+  --shadow-nav-active: 0 1px 3px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(15, 23, 42, 0.06);
+  --shadow-shell: 0 1px 3px rgba(15, 23, 42, 0.04), 0 0 0 1px rgba(15, 23, 42, 0.06);
+  --hero-grad: linear-gradient(180deg, #f9fafb 0%, #ffffff 100%);
   --surface-overlay: rgba(255, 255, 255, 0.96);
-  --border-subtle: rgba(16, 36, 32, 0.075);
-  --border-default: #dce6e3;
-  --border-strong: rgba(16, 36, 32, 0.16);
+  --border-subtle: rgba(15, 23, 42, 0.08);
+  --border-default: #e2e6ec;
+  --border-strong: rgba(15, 23, 42, 0.16);
   --max-width-page: 1200px;
   --max-width-page-sm: 820px;
   --radius-sm: 6px;
@@ -44,55 +40,51 @@
   --radius-lg: 12px;
   --radius-ant: 8px;
   --radius-ant-lg: 12px;
-  --shadow-sm: 0 1px 2px rgba(16, 36, 32, 0.04);
-  --shadow-md: 0 4px 16px rgba(16, 36, 32, 0.06);
-  --shadow-lg: 0 12px 32px rgba(16, 36, 32, 0.1);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-md: 0 4px 16px rgba(15, 23, 42, 0.06);
+  --shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.1);
   --shadow-accent: var(--shadow-sm);
-  --syntax-keyword: #7852a2;
-  --syntax-variable: #e14d64;
-  --syntax-operator: #0b8f7a;
-  --syntax-string: #0ea58e;
+  --syntax-keyword: #7c3aed;
+  --syntax-variable: #dc2626;
+  --syntax-operator: #004880;
+  --syntax-string: #005a9e;
 }
 [data-theme='dark'] {
-  --color-accent-primary: var(--ant-color-primary, #2dd4b8);
-  --color-accent-secondary: #46dfc6;
-  --color-accent-soft: rgba(45, 212, 184, 0.13);
-  --color-accent-border: rgba(45, 212, 184, 0.3);
-  --color-accent-glow: rgba(45, 212, 184, 0.1);
-  --color-accent-pulse: rgba(45, 212, 184, 0.22);
-  --color-heatmap: #2dd4b8;
-  --color-focus: rgba(45, 212, 184, 0.5);
-  --color-status-active: #2dd4b8;
-  --color-status-inactive: #60746f;
-  --color-status-warning: #f5b041;
-  --color-status-danger: #fb7185;
-  --color-status-success: #2dd4b8;
-  --surface-elevated: #131818;
-  --surface-default: #181f1e;
-  --surface-sunken: #111616;
-  --surface-sidebar: #0e1212;
-  --surface-nav-hover: rgba(232, 245, 242, 0.055);
-  --surface-nav-active: rgba(232, 245, 242, 0.09);
-  --color-nav-active: #ecf5f3;
+  --color-accent-primary: var(--ant-color-primary, #0e6ec2);
+  --color-accent-secondary: #3b96e8;
+  --color-accent-soft: rgba(14, 110, 194, 0.18);
+  --color-accent-border: rgba(14, 110, 194, 0.4);
+  --color-accent-glow: rgba(14, 110, 194, 0.13);
+  --color-accent-pulse: rgba(14, 110, 194, 0.26);
+  --color-heatmap: #1474c9;
+  --color-focus: rgba(59, 150, 232, 0.5);
+  --color-status-active: #22c55e;
+  --color-status-active-soft: rgba(34, 197, 94, 0.18);
+  --color-status-inactive: #6c7385;
+  --color-status-warning: #f59e0b;
+  --color-status-danger: #f87171;
+  --color-status-success: #22c55e;
+  --surface-elevated: #151820;
+  --surface-default: #1b1f29;
+  --surface-sunken: #12151c;
+  --surface-sidebar: #101217;
+  --surface-nav-hover: rgba(241, 245, 249, 0.06);
+  --surface-nav-active: rgba(241, 245, 249, 0.1);
+  --color-nav-active: #f1f3f7;
   --shadow-nav-active: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 1px 2px rgba(0, 0, 0, 0.3);
-  --shadow-shell: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 0 0 1px rgba(232, 245, 242, 0.08);
-  --hero-grad: linear-gradient(
-    135deg,
-    rgba(45, 212, 184, 0.12) 0%,
-    rgba(45, 212, 184, 0.02) 58%,
-    transparent 100%
-  );
-  --surface-overlay: rgba(19, 24, 24, 0.96);
-  --border-subtle: rgba(232, 245, 242, 0.08);
-  --border-default: #263230;
-  --border-strong: rgba(232, 245, 242, 0.16);
+  --shadow-shell: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 0 0 1px rgba(241, 245, 249, 0.08);
+  --hero-grad: linear-gradient(180deg, rgba(241, 245, 249, 0.03) 0%, transparent 100%);
+  --surface-overlay: rgba(21, 24, 32, 0.96);
+  --border-subtle: rgba(241, 245, 249, 0.08);
+  --border-default: #292f3d;
+  --border-strong: rgba(241, 245, 249, 0.16);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.22);
   --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.35);
   --shadow-lg: 0 14px 40px rgba(0, 0, 0, 0.5);
-  --syntax-keyword: #c4a4dd;
-  --syntax-variable: #fb7185;
-  --syntax-operator: #46dfc6;
-  --syntax-string: #2dd4b8;
+  --syntax-keyword: #c084fc;
+  --syntax-variable: #f87171;
+  --syntax-operator: #38bdf8;
+  --syntax-string: #3b96e8;
 }
 @keyframes slide-up-fade {
   from {

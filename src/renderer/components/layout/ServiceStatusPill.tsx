@@ -52,7 +52,7 @@ export default function ServiceStatusPill() {
             borderRadius: '50%',
             background: dotColor,
             boxShadow: status.isRunning
-              ? '0 0 0 3px var(--color-accent-soft)'
+              ? '0 0 0 3px var(--color-status-active-soft)'
               : 'none',
             display: 'inline-block',
           }}

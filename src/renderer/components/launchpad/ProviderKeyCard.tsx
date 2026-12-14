@@ -30,8 +30,8 @@ export default function ProviderKeyCard({
       variant='outlined'
       size='small'
       style={{
-        borderColor: isSelected ? '#3b82f6' : undefined,
-        background: isSelected ? 'rgba(59, 130, 246, 0.06)' : undefined,
+        borderColor: isSelected ? 'var(--color-accent-primary)' : undefined,
+        background: isSelected ? 'var(--color-accent-soft)' : undefined,
         opacity: apiKey.isActive ? 1 : 0.6,
         borderRadius: 6,
         height: '100%',

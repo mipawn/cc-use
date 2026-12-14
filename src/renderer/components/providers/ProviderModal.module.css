@@ -66,7 +66,7 @@
 
 .sectionIcon {
   font-size: 14px;
-  color: var(--color-accent-primary, #00d4aa);
+  color: var(--color-accent-primary, #005a9e);
 }
 
 /* Form Inputs */
@@ -112,14 +112,14 @@
 }
 
 .presetChip:hover {
-  border-color: var(--color-accent-primary, #00d4aa);
-  color: var(--color-accent-primary, #00d4aa);
+  border-color: var(--color-accent-primary, #005a9e);
+  color: var(--color-accent-primary, #005a9e);
 }
 
 .presetChipActive {
-  border-color: var(--color-accent-primary, #00d4aa);
-  background: var(--color-accent-glow, rgba(0, 212, 170, 0.1));
-  color: var(--color-accent-primary, #00d4aa);
+  border-color: var(--color-accent-primary, #005a9e);
+  background: var(--color-accent-glow, rgba(0, 90, 158, 0.08));
+  color: var(--color-accent-primary, #005a9e);
   font-weight: 600;
 }
 
@@ -162,14 +162,14 @@
 }
 
 .iconItem:hover {
-  border-color: var(--color-accent-primary, #00d4aa);
+  border-color: var(--color-accent-primary, #005a9e);
   transform: translateY(-2px);
 }
 
 .iconItemActive {
-  border-color: var(--color-accent-primary, #00d4aa);
-  background: var(--color-accent-glow, rgba(0, 212, 170, 0.1));
-  box-shadow: 0 0 0 3px var(--color-accent-glow, rgba(0, 212, 170, 0.1));
+  border-color: var(--color-accent-primary, #005a9e);
+  background: var(--color-accent-glow, rgba(0, 90, 158, 0.08));
+  box-shadow: 0 0 0 3px var(--color-accent-glow, rgba(0, 90, 158, 0.08));
 }
 
 .iconImg {
@@ -207,7 +207,7 @@
 .envCode {
   font-family: var(--font-mono, 'JetBrains Mono', monospace);
   font-size: 11px;
-  color: var(--color-accent-primary, #00d4aa);
+  color: var(--color-accent-primary, #005a9e);
   line-height: 1.6;
 }
 
@@ -290,11 +290,11 @@
 
 .keysIcon {
   font-size: 16px;
-  color: var(--color-accent-secondary, #0ea5e9);
+  color: var(--color-accent-secondary, #004880);
 }
 
 .keysBadge :global(.ant-badge-count) {
-  background: var(--color-accent-secondary, #0ea5e9);
+  background: var(--color-accent-secondary, #004880);
   font-size: 11px;
   min-width: 18px;
   height: 18px;
