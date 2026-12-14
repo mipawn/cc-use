@@ -5,6 +5,18 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [3.30.0] - 2026-12-14
+
+### Added
+
+- **DSH（DeepSeek Harness）一键配置同步**：网关页新增「同步到 DSH」弹窗，直接将所选启用网关路由写入 `~/.dsh/profiles/*/cordis.patch.yml`（按协议自动拆分 `openai-responses` / `openai-completions` / `anthropic-messages` / `google-generative-ai` 并保留用户原有配置），将网关令牌写入 `~/.dsh/.credentials.yaml`（创建即 `0600` 权限、备份与原子替换），支持多 Profile 巡检、同步与一键移除，同时提示家目录覆盖冲突与 `opencode-go` 动态请求头插件。
+- **模型导入原始响应审查与来源诊断**：「从供应商导入」弹窗新增拉取诊断条、原始 `/v1/models` 响应查看器（展示实际请求 URL、HTTP 状态码，支持搜索筛选与复制 JSON）、单模型原始 JSON 与解析字段来源对照弹窗，以及默认开启的「隐藏非对话模型」开关。
+- **模型能力离线兜底与独立编辑弹窗**：内置压缩 `models.dev` 快照作为离线最终兜底，增强 `canonical_model_id` 解析、OpenCode 端点别名、版本标点归一化及 `models[].slug` / `max_output_length` 提取；供应商模型清单新增「一键补全元数据」（仅补空字段、不覆盖手工编辑），并将行内编辑重构为带容量快捷预设、三态能力选择与单模型补全的独立编辑弹窗。
+
+### Changed
+
+- **API 网关配置精简与默认推理透传**：移除网关弹窗独立的模型暴露配置区，`/v1/models` 与 `/v1beta/models` 发现继续跟随所绑供应商已保存模型清单（空清单时仅展示轻量跳转提示）；HTTP 与 WebSocket 推理请求默认透传上游，原严格清单白名单校验收口至高级选项「严格按模型清单校验」（默认关闭），并补充路径遍历与编码绕过防护。
+
 ## [3.29.2] - 2026-12-14
 
 ### Changed
