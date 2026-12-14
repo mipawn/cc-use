@@ -416,6 +416,8 @@ pub struct GatewayConnectionConfig {
     pub auth_scheme: String,
     #[serde(default)]
     pub user_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict_model_catalog: bool,
 }
 
 pub fn default_gateway_auth_scheme() -> String {
@@ -428,6 +430,7 @@ impl Default for GatewayConnectionConfig {
             base_url: None,
             auth_scheme: default_gateway_auth_scheme(),
             user_agent: None,
+            strict_model_catalog: false,
         }
     }
 }

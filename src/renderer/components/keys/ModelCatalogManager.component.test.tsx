@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react'
+import { ConfigProvider } from 'antd'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ClientCatalog, ClientModelConfig } from '../../utils/modelMapping'
@@ -8,6 +9,9 @@ import ModelCatalogManager, { type ModelCatalogDraft } from './ModelCatalogManag
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh' } }),
+}))
+vi.mock('../../hooks/useAppMessage', () => ({
+  useAppMessage: () => ({ success: vi.fn(), error: vi.fn() }),
 }))
 vi.mock('./ModelHelp', () => ({ default: () => null }))
 vi.mock('./ModelViewHeader', () => ({ default: () => null }))
@@ -81,17 +85,19 @@ async function renderManager(options: RenderOptions = {}) {
   const onLoad = vi.fn()
   await act(async () =>
     root.render(
-      <ModelCatalogManager
-        label='Claude Code'
-        value={{ ...emptyClient(), ...options.value }}
-        initialDraft={options.draft}
-        catalog={options.catalog}
-        onCommit={onCommit}
-        onBack={onBack}
-        onActionsChange={(next) => {
-          actions = next
-        }}
-      />,
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <ModelCatalogManager
+          label='Claude Code'
+          value={{ ...emptyClient(), ...options.value }}
+          initialDraft={options.draft}
+          catalog={options.catalog}
+          onCommit={onCommit}
+          onBack={onBack}
+          onActionsChange={(next) => {
+            actions = next
+          }}
+        />
+      </ConfigProvider>,
     ),
   )
   return { onCommit, onBack, onLoad }
@@ -305,6 +311,58 @@ it('bulk-selects only current search results and keeps existing selections', asy
   })
 })
 
+async function flushModal() {
+  for (let round = 0; round < 3; round += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+  }
+}
+
+async function selectModalOption(selectId: string, optionLabel: string) {
+  const modal = Array.from(document.body.querySelectorAll<HTMLElement>('.ant-modal')).find(
+    (node) => node.closest<HTMLElement>('.ant-modal-wrap')?.style.display !== 'none',
+  )
+  expect(modal).toBeDefined()
+  const input = modal!.querySelector<HTMLElement>(selectId)
+  expect(input).not.toBeNull()
+  const selectRoot = input!.closest<HTMLElement>('.ant-select')
+  expect(selectRoot).not.toBeNull()
+  const trigger = selectRoot!.querySelector<HTMLElement>('.ant-select-selector') ?? selectRoot!
+  await act(async () => {
+    trigger.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+  })
+  await flushModal()
+  const dropdowns = Array.from(document.body.querySelectorAll<HTMLElement>('.ant-select-dropdown'))
+  const visibleDropdown =
+    dropdowns.find((dd) => !dd.classList.contains('ant-select-dropdown-hidden')) ??
+    dropdowns[dropdowns.length - 1]
+  expect(visibleDropdown).toBeDefined()
+  const opt = Array.from(visibleDropdown.querySelectorAll<HTMLElement>('.ant-select-item-option')).find(
+    (node) => node.textContent?.trim() === optionLabel,
+  )
+  expect(opt).toBeDefined()
+  await act(async () => {
+    opt!.click()
+  })
+  await flushModal()
+}
+
+async function saveEditModal() {
+  const modal = Array.from(document.body.querySelectorAll<HTMLElement>('.ant-modal')).find(
+    (node) => node.closest<HTMLElement>('.ant-modal-wrap')?.style.display !== 'none',
+  )
+  expect(modal).toBeDefined()
+  const saveBtn = Array.from(modal!.querySelectorAll<HTMLButtonElement>('button')).find(
+    (node) => node.textContent?.trim() === 'common.save',
+  )
+  expect(saveBtn).toBeDefined()
+  await act(async () => {
+    saveBtn!.click()
+  })
+  await flushModal()
+}
+
 it('removes the standalone 1M checkbox and renders/edits image & reasoning capabilities', async () => {
   const { onCommit } = await renderManager({
     catalog: {
@@ -347,12 +405,10 @@ it('removes the standalone 1M checkbox and renders/edits image & reasoning capab
     'button[aria-label="vision-reasoner keys.renameModel"]',
   )!
   await act(async () => editBtn.click())
+  await flushModal()
 
-  const imageCheckbox = container.querySelector<HTMLInputElement>(
-    'input[aria-label="vision-reasoner keys.supportsImage"]',
-  )!
-  expect(imageCheckbox.checked).toBe(true)
-  await act(async () => imageCheckbox.click())
+  await selectModalOption('#model-edit-image', 'keys.capabilityUnsupported')
+  await saveEditModal()
 
   await confirm()
   expect(onCommit).toHaveBeenCalledWith({
@@ -394,10 +450,10 @@ it('preserves explicit clearing of reasoning efforts without falling back to sup
     'button[aria-label="thinker keys.renameModel"]',
   )!
   await act(async () => editBtn.click())
+  await flushModal()
 
-  const clearBtn = container.querySelector<HTMLElement>('.ant-select-clear')
-  expect(clearBtn).not.toBeNull()
-  await act(async () => clearBtn!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })))
+  await selectModalOption('#model-edit-reasoning', 'keys.capabilityUnsupported')
+  await saveEditModal()
 
   await confirm()
   expect(onCommit).toHaveBeenCalledWith({

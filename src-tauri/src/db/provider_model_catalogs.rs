@@ -47,6 +47,7 @@ fn normalize_query_config(
         base_url: base_url_input,
         auth_scheme: auth_scheme_input.unwrap_or_else(|| "bearer".to_string()),
         user_agent: user_agent_input,
+        strict_model_catalog: false,
     }))?;
 
     Ok(Some(ProviderModelQueryConfig {

@@ -1,8 +1,16 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Alert, Button, Checkbox, Input, Modal, Select, Tag, Typography } from 'antd'
-import { CheckOutlined, CloudDownloadOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
+import { Alert, Button, Checkbox, Input, Modal, Select, Space, Tag, Tooltip, Typography } from 'antd'
+import {
+  CheckOutlined,
+  CloudDownloadOutlined,
+  CodeOutlined,
+  CopyOutlined,
+  ReloadOutlined,
+  RightOutlined,
+} from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
 import type { ApiKey, GatewayConnectionConfig, Provider } from '@shared/types'
+import { useAppMessage } from '../../hooks/useAppMessage'
 import type { useModelCatalogQuery } from '../../hooks/useModelCatalogQuery'
 import type { ClientModel } from '../../utils/modelMapping'
 import ModelCapabilityBadges from '../keys/ModelCapabilityBadges'
@@ -29,6 +37,26 @@ interface Props {
   onCancel: () => void
 }
 
+function findRawModelEntry(
+  rawCatalog: Record<string, unknown> | undefined,
+  modelId: string,
+): Record<string, unknown> | null {
+  if (!rawCatalog) return null
+  const lists = [rawCatalog.data, rawCatalog.models]
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue
+    for (const item of list) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+      const record = item as Record<string, unknown>
+      const rawName = typeof record.name === 'string' ? record.name.replace(/^models\//u, '') : undefined
+      if (record.id === modelId || record.slug === modelId || rawName === modelId) {
+        return record
+      }
+    }
+  }
+  return null
+}
+
 /** Dedicated modal for fetching upstream provider models and picking unadded ones to import. */
 export default function ProviderModelImportModal({
   open,
@@ -50,33 +78,56 @@ export default function ProviderModelImportModal({
   onCancel,
 }: Props) {
   const { t } = useTranslation()
+  const message = useAppMessage()
   const [search, setSearch] = useState('')
   const [onlyNew, setOnlyNew] = useState(true)
+  const [hideNonChat, setHideNonChat] = useState(true)
   const [pickedIds, setPickedIds] = useState<Set<string>>(() => new Set())
+  const [rawOpen, setRawOpen] = useState(false)
+  const [rawSearch, setRawSearch] = useState('')
+  const [inspectModel, setInspectModel] = useState<ClientModel | null>(null)
 
   useEffect(() => {
     if (!open) return
     setSearch('')
     setOnlyNew(true)
+    setHideNonChat(true)
     setPickedIds(new Set())
+    setRawOpen(false)
+    setRawSearch('')
+    setInspectModel(null)
   }, [open, provider.id])
 
   const fetchedModels = useMemo(() => query.catalog?.models ?? [], [query.catalog?.models])
+  const nonChatSet = useMemo(
+    () => new Set(query.catalog?.nonChatModelIds ?? []),
+    [query.catalog?.nonChatModelIds],
+  )
   const selectedKey = apiKeys.find((key) => key.id === apiKeyId)
 
   const unaddedModels = useMemo(
-    () => fetchedModels.filter((model) => !savedModelIds.has(model.id)),
-    [fetchedModels, savedModelIds],
+    () =>
+      fetchedModels.filter(
+        (model) =>
+          !savedModelIds.has(model.id) && !(hideNonChat && nonChatSet.has(model.id)),
+      ),
+    [fetchedModels, savedModelIds, hideNonChat, nonChatSet],
+  )
+
+  const selectedImportModels = useMemo(
+    () => unaddedModels.filter((model) => pickedIds.has(model.id)),
+    [unaddedModels, pickedIds],
   )
 
   const visibleModels = useMemo(() => {
     const keyword = search.trim().toLowerCase()
     return fetchedModels.filter((model) => {
+      if (hideNonChat && nonChatSet.has(model.id)) return false
       if (onlyNew && savedModelIds.has(model.id)) return false
       if (!keyword) return true
       return `${model.id} ${model.displayName}`.toLowerCase().includes(keyword)
     })
-  }, [fetchedModels, onlyNew, savedModelIds, search])
+  }, [fetchedModels, hideNonChat, nonChatSet, onlyNew, savedModelIds, search])
 
   const visibleUnaddedIds = useMemo(
     () => visibleModels.filter((model) => !savedModelIds.has(model.id)).map((model) => model.id),
@@ -123,6 +174,50 @@ export default function ProviderModelImportModal({
                 ? 'keys.catalogFreshShort'
                 : undefined
 
+  const filteredRawJson = useMemo(() => {
+    const raw = query.catalog?.rawCatalog
+    if (!raw) return ''
+    const q = rawSearch.trim().toLowerCase()
+    if (!q) return JSON.stringify(raw, null, 2)
+    const clone: Record<string, unknown> = { ...raw }
+    for (const key of ['data', 'models'] as const) {
+      const arr = raw[key]
+      if (Array.isArray(arr)) {
+        clone[key] = arr.filter((item) => JSON.stringify(item).toLowerCase().includes(q))
+      }
+    }
+    return JSON.stringify(clone, null, 2)
+  }, [query.catalog?.rawCatalog, rawSearch])
+
+  const modelsDevSourceLabel = (source?: string) => {
+    if (source === 'live') return t('keys.modelsDevSourceLive')
+    if (source === 'cache') return t('keys.modelsDevSourceCache')
+    if (source === 'bundled') return t('keys.modelsDevSourceBundled')
+    return null
+  }
+
+  const renderFieldSourceTag = (src?: string) => {
+    if (src === 'upstream') return <Tag color='green'>{t('keys.metadataSourceUpstream')}</Tag>
+    if (src === 'models_dev') return <Tag color='blue'>{t('keys.metadataSourceModelsDev')}</Tag>
+    return <Tag>{t('keys.metadataSourceMissing')}</Tag>
+  }
+
+  const copyText = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      message.success(t('common.copied'))
+    } catch (error) {
+      message.error(String(error))
+    }
+  }
+
+  const inspectedRawEntry = inspectModel
+    ? findRawModelEntry(query.catalog?.rawCatalog, inspectModel.id)
+    : null
+  const inspectedSources = inspectModel
+    ? query.catalog?.modelSources?.[inspectModel.id]
+    : undefined
+
   return (
     <Modal
       open={open}
@@ -145,7 +240,7 @@ export default function ProviderModelImportModal({
         <div className={styles.footer}>
           <Typography.Text type='secondary' style={{ fontSize: 12 }}>
             {t('keys.importSelectionSummary', {
-              selected: pickedIds.size,
+              selected: selectedImportModels.length,
               total: fetchedModels.length,
               unadded: unaddedModels.length,
             })}
@@ -164,10 +259,10 @@ export default function ProviderModelImportModal({
             )}
             <Button
               type='primary'
-              disabled={saving || pickedIds.size === 0}
-              onClick={() => onImport(unaddedModels.filter((model) => pickedIds.has(model.id)))}
+              disabled={saving || selectedImportModels.length === 0}
+              onClick={() => onImport(selectedImportModels)}
             >
-              {t('keys.importSelectedModels', { count: pickedIds.size })}
+              {t('keys.importSelectedModels', { count: selectedImportModels.length })}
             </Button>
           </div>
         </div>
@@ -309,6 +404,40 @@ export default function ProviderModelImportModal({
           />
         )}
 
+        {query.catalog && (
+          <div className={styles.diagnosticBar}>
+            <div className={styles.diagnosticMeta}>
+              <Typography.Text type='secondary' style={{ fontSize: 12 }}>
+                {t('keys.modelsDevMatchLabel')}:{' '}
+                <strong>
+                  {query.catalog.matchedModelsDevProvider || t('keys.modelsDevGlobalMatch')}
+                </strong>
+              </Typography.Text>
+              {modelsDevSourceLabel(query.catalog.modelsDevSource) && (
+                <Tag style={{ marginInlineEnd: 0 }}>
+                  {modelsDevSourceLabel(query.catalog.modelsDevSource)}
+                </Tag>
+              )}
+              {query.catalog.modelsDevError && (
+                <Tooltip title={query.catalog.modelsDevError}>
+                  <Tag color='warning' style={{ marginInlineEnd: 0 }}>
+                    {t('keys.modelsDevFallbackWarn')}
+                  </Tag>
+                </Tooltip>
+              )}
+            </div>
+            {query.catalog.rawCatalog && (
+              <Button
+                size='small'
+                icon={<CodeOutlined />}
+                onClick={() => setRawOpen(true)}
+              >
+                {t('keys.viewRawResponse')}
+              </Button>
+            )}
+          </div>
+        )}
+
         {fetchedModels.length > 0 ? (
           <>
             <div className={styles.filterToolbar}>
@@ -319,6 +448,25 @@ export default function ProviderModelImportModal({
                 aria-label={t('keys.searchFetchedModels')}
                 onChange={(event) => setSearch(event.target.value)}
               />
+              {nonChatSet.size > 0 && (
+                <Checkbox
+                  checked={hideNonChat}
+                  aria-label={t('keys.hideNonChatModels', { count: nonChatSet.size })}
+                  onChange={(event) => {
+                    const checked = event.target.checked
+                    setHideNonChat(checked)
+                    if (checked) {
+                      setPickedIds((prev) => {
+                        const next = new Set(prev)
+                        for (const id of nonChatSet) next.delete(id)
+                        return next
+                      })
+                    }
+                  }}
+                >
+                  {t('keys.hideNonChatModels', { count: nonChatSet.size })}
+                </Checkbox>
+              )}
               <Checkbox
                 checked={onlyNew}
                 aria-label={t('keys.onlyNewModels')}
@@ -358,7 +506,25 @@ export default function ProviderModelImportModal({
                         </Typography.Text>
                       )}
                     </div>
-                    <ModelCapabilityBadges model={model} showApi />
+                    <ModelCapabilityBadges
+                      model={model}
+                      showApi
+                      sources={query.catalog?.modelSources?.[model.id]}
+                    />
+                    {query.catalog?.rawCatalog && (
+                      <Tooltip title={t('keys.inspectModelRaw')}>
+                        <Button
+                          type='text'
+                          size='small'
+                          icon={<CodeOutlined />}
+                          aria-label={`${model.id} ${t('keys.inspectModelRaw')}`}
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            setInspectModel(model)
+                          }}
+                        />
+                      </Tooltip>
+                    )}
                     {alreadyAdded && (
                       <Tag icon={<CheckOutlined />} color='default'>
                         {t('keys.alreadyAdded')}
@@ -387,6 +553,135 @@ export default function ProviderModelImportModal({
           </div>
         )}
       </div>
+
+      <Modal
+        open={rawOpen}
+        title={t('keys.rawResponseTitle')}
+        width={760}
+        onCancel={() => setRawOpen(false)}
+        footer={
+          <Space>
+            <Button
+              icon={<CopyOutlined />}
+              onClick={() => void copyText(filteredRawJson)}
+            >
+              {t('keys.copyRawJson')}
+            </Button>
+            <Button type='primary' onClick={() => setRawOpen(false)}>
+              {t('common.close')}
+            </Button>
+          </Space>
+        }
+        destroyOnHidden
+      >
+        <div className={styles.compareGrid}>
+          <Space wrap size={8}>
+            {query.catalog?.endpointUrl && (
+              <Tag style={{ marginInlineEnd: 0, fontFamily: 'var(--font-mono)' }}>
+                {query.catalog.endpointUrl}
+              </Tag>
+            )}
+            {query.catalog?.httpStatus !== undefined && (
+              <Tag color='green' style={{ marginInlineEnd: 0 }}>
+                HTTP {query.catalog.httpStatus}
+              </Tag>
+            )}
+            <Tag style={{ marginInlineEnd: 0 }}>
+              {t('keys.rawModelCount', { count: fetchedModels.length })}
+            </Tag>
+            {nonChatSet.size > 0 && (
+              <Tag color='default' style={{ marginInlineEnd: 0 }}>
+                {t('keys.nonChatModelCount', { count: nonChatSet.size })}
+              </Tag>
+            )}
+          </Space>
+          <Input
+            allowClear
+            value={rawSearch}
+            placeholder={t('keys.searchRawJsonPlaceholder')}
+            onChange={(e) => setRawSearch(e.target.value)}
+          />
+          <pre className={styles.rawPre}>{filteredRawJson}</pre>
+        </div>
+      </Modal>
+
+      <Modal
+        open={inspectModel !== null}
+        title={
+          inspectModel ? (
+            <Space>
+              <span>{t('keys.inspectModelRawTitle')}</span>
+              <code style={{ fontFamily: 'var(--font-mono)', fontSize: 13 }}>{inspectModel.id}</code>
+            </Space>
+          ) : null
+        }
+        width={680}
+        onCancel={() => setInspectModel(null)}
+        footer={
+          <Button type='primary' onClick={() => setInspectModel(null)}>
+            {t('common.close')}
+          </Button>
+        }
+        destroyOnHidden
+      >
+        {inspectModel && (
+          <div className={styles.compareGrid}>
+            <div className={styles.compareTable}>
+              <div className={styles.compareRow}>
+                <Typography.Text type='secondary'>{t('keys.contextWindow')}</Typography.Text>
+                <code>{inspectModel.contextWindow?.toLocaleString() ?? '—'}</code>
+                {renderFieldSourceTag(inspectedSources?.contextWindow)}
+              </div>
+              <div className={styles.compareRow}>
+                <Typography.Text type='secondary'>{t('keys.maxOutputTokens')}</Typography.Text>
+                <code>{inspectModel.maxOutputTokens?.toLocaleString() ?? '—'}</code>
+                {renderFieldSourceTag(inspectedSources?.maxOutputTokens)}
+              </div>
+              <div className={styles.compareRow}>
+                <Typography.Text type='secondary'>{t('keys.supportsImage')}</Typography.Text>
+                <code>
+                  {inspectModel.supportsImage === true
+                    ? t('keys.capabilitySupported')
+                    : inspectModel.supportsImage === false
+                      ? t('keys.capabilityUnsupported')
+                      : '—'}
+                </code>
+                {renderFieldSourceTag(inspectedSources?.supportsImage)}
+              </div>
+              <div className={styles.compareRow}>
+                <Typography.Text type='secondary'>{t('keys.reasoningEfforts')}</Typography.Text>
+                <code>
+                  {inspectModel.reasoningEfforts?.length
+                    ? inspectModel.reasoningEfforts.join(', ')
+                    : inspectModel.supportsReasoning === true
+                      ? t('keys.capabilitySupported')
+                      : inspectModel.supportsReasoning === false
+                        ? t('keys.capabilityUnsupported')
+                        : '—'}
+                </code>
+                {renderFieldSourceTag(
+                  inspectedSources?.reasoningEfforts ?? inspectedSources?.supportsReasoning,
+                )}
+              </div>
+              <div className={styles.compareRow}>
+                <Typography.Text type='secondary'>{t('keys.modelApi')}</Typography.Text>
+                <code>{inspectModel.api ?? '—'}</code>
+                {renderFieldSourceTag(inspectModel.api ? 'upstream' : undefined)}
+              </div>
+            </div>
+            <div>
+              <Typography.Text type='secondary' style={{ display: 'block', fontSize: 12, marginBottom: 6 }}>
+                {t('keys.upstreamRawItem')}
+              </Typography.Text>
+              <pre className={styles.rawPre}>
+                {inspectedRawEntry
+                  ? JSON.stringify(inspectedRawEntry, null, 2)
+                  : t('keys.rawItemNotFound')}
+              </pre>
+            </div>
+          </div>
+        )}
+      </Modal>
     </Modal>
   )
 }

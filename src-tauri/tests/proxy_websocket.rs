@@ -369,6 +369,7 @@ fn setup_gateway_proxy(upstream_port: u16) -> (Arc<cc_use_lib::proxy::ProxyState
             base_url: None,
             auth_scheme: "x-api-key".to_string(),
             user_agent: Some("gateway-ws-agent/1".to_string()),
+            strict_model_catalog: false,
         }),
     )
     .unwrap();

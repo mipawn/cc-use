@@ -307,7 +307,12 @@ fn extract_reasoning_efforts(entry: &Value) -> Option<Vec<String>> {
     if let Some(levels) = entry["supported_reasoning_levels"].as_array() {
         let values: Vec<String> = levels
             .iter()
-            .filter_map(|level| level["effort"].as_str().map(str::to_string))
+            .filter_map(|level| {
+                level["effort"]
+                    .as_str()
+                    .or_else(|| level.as_str())
+                    .map(str::to_string)
+            })
             .collect();
         if let Some(normalized) = normalize_reasoning_efforts(Some(values)) {
             return Some(normalized);
@@ -353,6 +358,7 @@ pub fn extract_model_capacities(entry: &Value) -> (Option<u64>, Option<u64>) {
     let max_output_tokens = [
         &entry["maxOutputTokens"],
         &entry["max_output_tokens"],
+        &entry["max_output_length"],
         &entry["maxTokens"],
         &entry["max_tokens"],
         &entry["limit"]["output"],
@@ -363,6 +369,49 @@ pub fn extract_model_capacities(entry: &Value) -> (Option<u64>, Option<u64>) {
     .find_map(positive_u64);
 
     (context_window, max_output_tokens)
+}
+
+/// Whether an upstream `/models` entry represents a non-chat model (image
+/// generation, video, speech/audio, embedding, rerank) that is usually hidden
+/// by default when importing chat/coding models.
+pub fn is_non_chat_model_entry(entry: &Value) -> bool {
+    const NON_CHAT_ENDPOINT_TYPES: &[&str] = &[
+        "image-generation",
+        "openai-video",
+        "embeddings",
+        "jina-rerank",
+    ];
+    const NON_CHAT_MODEL_TYPES: &[&str] = &[
+        "embedding",
+        "embeddings",
+        "image",
+        "speech",
+        "audio",
+        "video",
+        "rerank",
+    ];
+    if let Some(first_ep) = entry["supported_endpoint_types"]
+        .as_array()
+        .or_else(|| entry["supportedEndpoints"].as_array())
+        .and_then(|arr| arr.first())
+        .and_then(Value::as_str)
+    {
+        if NON_CHAT_ENDPOINT_TYPES
+            .iter()
+            .any(|t| first_ep.trim().eq_ignore_ascii_case(t))
+        {
+            return true;
+        }
+    }
+    if let Some(model_type) = entry["type"].as_str() {
+        if NON_CHAT_MODEL_TYPES
+            .iter()
+            .any(|t| model_type.trim().eq_ignore_ascii_case(t))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Extract full model capabilities (capacities, image modality, reasoning & effort levels)

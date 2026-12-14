@@ -139,6 +139,7 @@ async fn independent_query_uses_saved_credentials_and_explicit_connection_withou
                 base_url: Some(format!("http://127.0.0.1:{port}/relay")),
                 auth_scheme: "x-api-key".into(),
                 user_agent: Some("independent/1".into()),
+                strict_model_catalog: false,
             },
             models_dev_provider_id: None,
         },

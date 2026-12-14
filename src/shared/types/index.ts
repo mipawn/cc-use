@@ -1015,6 +1015,8 @@ export interface GatewayConnectionConfig {
   authScheme: GatewayAuthScheme
   /** Outbound User-Agent override; null means "no override". */
   userAgent?: string | null
+  /** Whether to strictly restrict inference requests to the provider's saved model catalog (default false). */
+  strictModelCatalog?: boolean
 }
 
 export type ModelApiProtocol =
@@ -1036,6 +1038,16 @@ export interface ProviderModelCatalog {
   revision: number
   updatedAt: string | null
   queryConfig?: ProviderModelQueryConfig | null
+}
+
+export type MetadataFieldSource = 'upstream' | 'models_dev'
+
+export interface ModelMetadataSources {
+  contextWindow?: MetadataFieldSource
+  maxOutputTokens?: MetadataFieldSource
+  supportsImage?: MetadataFieldSource
+  supportsReasoning?: MetadataFieldSource
+  reasoningEfforts?: MetadataFieldSource
 }
 
 export interface ClientModel {
@@ -1109,6 +1121,32 @@ export interface Gateway {
   lastSeenAt: string
   /** Normalized connection overrides; defaults to `{ authScheme: 'auto' }`. */
   connectionConfig: GatewayConnectionConfig
+}
+
+export interface DshProfileStatus {
+  name: string
+  path: string
+  exists: boolean
+  syncedRoutes: string[]
+}
+
+export interface DshSyncStatus {
+  dshHome: string
+  detected: boolean
+  profiles: DshProfileStatus[]
+  shadowedByHomePatch: boolean
+  hasHeaderPlugin: boolean
+}
+
+export interface DshSyncApplyInput {
+  gatewayTokens: string[]
+  profileNames?: string[]
+}
+
+export interface DshSyncResult {
+  writtenProfiles: string[]
+  syncedRoutes: string[]
+  warnings: string[]
 }
 
 export type ManagedInstanceStatus = 'launching' | 'running' | 'stale' | 'stopped' | 'failed'

@@ -7,6 +7,7 @@ pub mod client_profiles;
 pub mod codex_config;
 pub mod console;
 pub mod desktop_connection;
+pub mod dsh_sync;
 pub mod gateways;
 pub mod import_export;
 pub mod managed_instances;

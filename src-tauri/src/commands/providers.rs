@@ -172,7 +172,8 @@ pub async fn provider_model_catalog(
         snapshot,
         &models_dev_res.index,
         preferred.as_deref(),
-    ))
+    )
+    .with_models_dev_meta(models_dev_res.source, models_dev_res.error))
 }
 
 #[derive(serde::Deserialize)]
@@ -280,7 +281,8 @@ pub async fn provider_model_catalog_preview(
         snapshot,
         &models_dev_res.index,
         preferred.as_deref(),
-    ))
+    )
+    .with_models_dev_meta(models_dev_res.source, models_dev_res.error))
 }
 
 /// The shared model-list dialog has no client selector. For a multi-client key,
@@ -466,7 +468,8 @@ pub async fn provider_model_catalog_query_inner(
         snapshot,
         &models_dev_res.index,
         preferred.as_deref(),
-    ))
+    )
+    .with_models_dev_meta(models_dev_res.source, models_dev_res.error))
 }
 
 #[tauri::command]

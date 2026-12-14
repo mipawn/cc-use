@@ -552,39 +552,54 @@ pub async fn proxy_handler(
         }
     }
 
-    // Gateways strictly enforce the bound provider's saved model catalog on
-    // every non-discovery request before any upstream connection is opened.
+    // Gateways optionally enforce the bound provider's saved model catalog
+    // when strict_model_catalog is enabled; by default inference requests
+    // pass through while /v1/models discovery still follows the provider catalog.
+    let strict_catalog = route_execution
+        .gateway
+        .as_ref()
+        .is_some_and(|g| g.strict_model_catalog);
     let gateway_allowed_models: Option<Vec<String>> = if route_execution.transparent {
-        let allowed = if let Some(provider) = route_execution.provider.as_ref() {
-            match state
-                .db
-                .lock()
-                .map_err(|_| "Database lock failed".to_string())
-                .and_then(|db| db.provider_model_catalog_get(&provider.id))
-            {
-                Ok(catalog) => catalog
-                    .models
-                    .into_iter()
-                    .map(|model| model.id)
-                    .collect::<Vec<_>>(),
-                Err(error) => {
-                    emit.reject(&error);
-                    return Err(error_response(StatusCode::INTERNAL_SERVER_ERROR, &error));
+        if strict_catalog {
+            let allowed = if let Some(provider) = route_execution.provider.as_ref() {
+                match state
+                    .db
+                    .lock()
+                    .map_err(|_| "Database lock failed".to_string())
+                    .and_then(|db| db.provider_model_catalog_get(&provider.id))
+                {
+                    Ok(catalog) => catalog
+                        .models
+                        .into_iter()
+                        .map(|model| model.id)
+                        .collect::<Vec<_>>(),
+                    Err(error) => {
+                        emit.reject(&error);
+                        return Err(error_response(StatusCode::INTERNAL_SERVER_ERROR, &error));
+                    }
                 }
+            } else {
+                Vec::new()
+            };
+            if let Err((status, reason)) = gateway_model_policy::validate_gateway_envelope(
+                req.method(),
+                &req_path,
+                req.headers(),
+                &allowed,
+            ) {
+                emit.reject(reason);
+                return Err(error_response(status, reason));
             }
+            Some(allowed)
         } else {
-            Vec::new()
-        };
-        if let Err((status, reason)) = gateway_model_policy::validate_gateway_envelope(
-            req.method(),
-            &req_path,
-            req.headers(),
-            &allowed,
-        ) {
-            emit.reject(reason);
-            return Err(error_response(status, reason));
+            if let Err((status, reason)) =
+                gateway_model_policy::validate_gateway_passthrough_envelope(req.method(), &req_path)
+            {
+                emit.reject(reason);
+                return Err(error_response(status, reason));
+            }
+            None
         }
-        Some(allowed)
     } else {
         None
     };
@@ -3757,7 +3772,12 @@ fn gateway_ws_text_frame_allowed(
     if !gateway_ws_frame_allowed(db, route) {
         return false;
     }
-    if !route.transparent {
+    if !route.transparent
+        || !route
+            .gateway
+            .as_ref()
+            .is_some_and(|g| g.strict_model_catalog)
+    {
         return true;
     }
     let Some(provider) = route.provider.as_ref() else {

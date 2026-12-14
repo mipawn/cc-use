@@ -526,6 +526,7 @@ async fn invalid_historical_connection_values_survive_until_used() {
             base_url: Some("not-a-real-url".to_string()),
             auth_scheme: "bearer".to_string(),
             user_agent: None,
+            strict_model_catalog: false,
         }),
     )
     .unwrap_err();

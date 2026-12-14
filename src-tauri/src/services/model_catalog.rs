@@ -27,6 +27,8 @@ const MAX_CATALOG_PAGE_BYTES: usize = 8 * 1024 * 1024;
 const CATALOG_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 const CATALOG_PAGE_LIMIT: usize = 1000;
 
+const MAX_RAW_CATALOG_BYTES: usize = 1024 * 1024;
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogSnapshot {
@@ -36,6 +38,10 @@ pub struct CatalogSnapshot {
     pub from_cache: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
 }
 
 /// IPC shape shared by the provider and gateway model-preview commands. The
@@ -50,16 +56,90 @@ pub struct ModelCatalogResult {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub matched_models_dev_provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub models_dev_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub models_dev_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_catalog: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_sources: Option<BTreeMap<String, crate::services::models_dev::ModelMetadataSources>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub non_chat_model_ids: Option<Vec<String>>,
+}
+
+fn bound_raw_catalog(catalog: &Value) -> Option<Value> {
+    if catalog.is_null() {
+        return None;
+    }
+    let serialized = serde_json::to_vec(catalog).ok()?;
+    if serialized.len() <= MAX_RAW_CATALOG_BYTES {
+        return Some(catalog.clone());
+    }
+    let mut trimmed = catalog.clone();
+    if let Some(obj) = trimmed.as_object_mut() {
+        let keys: Vec<&str> = ["data", "models"]
+            .into_iter()
+            .filter(|k| obj.get(*k).and_then(Value::as_array).is_some())
+            .collect();
+        if !keys.is_empty() {
+            let originals: Vec<(&str, Vec<Value>)> = keys
+                .into_iter()
+                .map(|k| (k, obj[k].as_array().unwrap().clone()))
+                .collect();
+            let max_len = originals.iter().map(|(_, v)| v.len()).max().unwrap_or(0);
+            let total_count = originals.first().map(|(_, v)| v.len()).unwrap_or(0);
+            let mut low = 0usize;
+            let mut high = max_len;
+            while low < high {
+                let mid = (low + high).div_ceil(2);
+                for (k, items) in &originals {
+                    let take = mid.min(items.len());
+                    obj.insert((*k).to_string(), Value::Array(items[..take].to_vec()));
+                }
+                obj.insert("_truncated".to_string(), Value::Bool(true));
+                obj.insert("_totalCount".to_string(), serde_json::json!(total_count));
+                let size = serde_json::to_vec(obj)
+                    .map(|v| v.len())
+                    .unwrap_or(usize::MAX);
+                if size <= MAX_RAW_CATALOG_BYTES {
+                    low = mid;
+                } else {
+                    high = mid - 1;
+                }
+            }
+            for (k, items) in &originals {
+                let take = low.min(items.len());
+                obj.insert((*k).to_string(), Value::Array(items[..take].to_vec()));
+            }
+            obj.insert("_truncated".to_string(), Value::Bool(true));
+            obj.insert("_totalCount".to_string(), serde_json::json!(total_count));
+            return Some(trimmed);
+        }
+    }
+    Some(serde_json::json!({
+        "_truncated": true,
+        "_rawBytes": serialized.len(),
+        "_note": "Raw response exceeded 1 MiB display limit"
+    }))
 }
 
 impl ModelCatalogResult {
     pub fn from_snapshot(snapshot: CatalogSnapshot) -> Self {
+        let mut non_chat_ids = Vec::new();
         let models = snapshot.catalog["data"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|entry| {
                 let id = entry["id"].as_str()?.to_string();
+                if model_mapping::is_non_chat_model_entry(entry) {
+                    non_chat_ids.push(id.clone());
+                }
                 let display_name = entry["display_name"]
                     .as_str()
                     .or_else(|| entry["name"].as_str())
@@ -80,12 +160,20 @@ impl ModelCatalogResult {
                 })
             })
             .collect();
+        let raw_catalog = bound_raw_catalog(&snapshot.catalog);
         Self {
             models,
             from_cache: snapshot.from_cache,
             fetched_at: snapshot.fetched_at,
             error: snapshot.error,
             matched_models_dev_provider: None,
+            endpoint_url: snapshot.endpoint_url,
+            http_status: snapshot.http_status,
+            models_dev_source: None,
+            models_dev_error: None,
+            raw_catalog,
+            model_sources: None,
+            non_chat_model_ids: (!non_chat_ids.is_empty()).then_some(non_chat_ids),
         }
     }
 
@@ -95,13 +183,25 @@ impl ModelCatalogResult {
         preferred_provider_id: Option<&str>,
     ) -> Self {
         let mut base = Self::from_snapshot(snapshot);
-        base.models = crate::services::models_dev::enrich_client_models(
+        let (models, sources) = crate::services::models_dev::enrich_client_models_with_sources(
             base.models,
             index,
             preferred_provider_id,
         );
+        base.models = models;
         base.matched_models_dev_provider = preferred_provider_id.map(str::to_string);
+        base.model_sources = (!sources.is_empty()).then_some(sources);
         base
+    }
+
+    pub fn with_models_dev_meta(
+        mut self,
+        source: crate::services::models_dev::ModelsDevSource,
+        error: Option<String>,
+    ) -> Self {
+        self.models_dev_source = Some(source.as_str().to_string());
+        self.models_dev_error = error;
+        self
     }
 }
 
@@ -187,12 +287,15 @@ pub async fn gateway_catalog(
         discovery_path,
     )?;
     let pairs = crate::shared_runtime::gateway_connection::header_pairs(&headers);
-    let catalog = fetch_catalog_pages(&endpoint, connection.http_proxy.as_deref(), &pairs).await?;
+    let (catalog, status) =
+        fetch_catalog_pages(&endpoint, connection.http_proxy.as_deref(), &pairs).await?;
     Ok(CatalogSnapshot {
         catalog,
         fetched_at: chrono::Utc::now().to_rfc3339(),
         from_cache: false,
         error: None,
+        endpoint_url: Some(endpoint),
+        http_status: Some(status),
     })
 }
 
@@ -283,15 +386,25 @@ async fn load_catalog(
             });
         }
     }
-    match fetch_provider_model_catalog(provider, key, Some(kind), ua.as_deref(), Some(&headers))
-        .await
+    let (base_url, _) = model_list_upstream_settings(provider, key, Some(kind));
+    let fallback_endpoint = build_model_list_endpoint(&base_url).ok();
+    match fetch_provider_model_catalog_with_meta(
+        provider,
+        key,
+        Some(kind),
+        ua.as_deref(),
+        Some(&headers),
+    )
+    .await
     {
-        Ok(catalog) => {
+        Ok((catalog, endpoint_url, status)) => {
             let snapshot = CatalogSnapshot {
                 catalog,
                 fetched_at: chrono::Utc::now().to_rfc3339(),
                 from_cache: false,
                 error: None,
+                endpoint_url: Some(endpoint_url),
+                http_status: Some(status),
             };
             if persist {
                 let db = db.lock().map_err(|error| error.to_string())?;
@@ -307,6 +420,7 @@ async fn load_catalog(
             .map(|snapshot| CatalogSnapshot {
                 from_cache: true,
                 error: Some(error.clone()),
+                endpoint_url: snapshot.endpoint_url.or(fallback_endpoint),
                 ..snapshot
             })
             .ok_or(error),
@@ -490,6 +604,8 @@ pub async fn effective_catalog_with_profile(
             .unwrap_or_else(|| chrono::Utc::now().to_rfc3339()),
         from_cache: false,
         error: None,
+        endpoint_url: None,
+        http_status: None,
     })
 }
 
@@ -520,13 +636,13 @@ fn persist_aliases_by_key(
 /// `user_agent` arrives already validated; it replaces the default rather than
 /// joining it, because a gateway that answers only known clients is matching
 /// the whole value.
-pub(crate) async fn fetch_provider_model_catalog(
+pub(crate) async fn fetch_provider_model_catalog_with_meta(
     provider: &Provider,
     api_key: &ApiKey,
     client_kind: Option<&str>,
     user_agent: Option<&str>,
     request_headers: Option<&BTreeMap<String, String>>,
-) -> Result<Value, String> {
+) -> Result<(Value, String, u16), String> {
     let (base_url, auth_scheme) = model_list_upstream_settings(provider, api_key, client_kind);
     let endpoint = build_model_list_endpoint(&base_url)?;
 
@@ -575,7 +691,27 @@ pub(crate) async fn fetch_provider_model_catalog(
         _ => return Err("Unsupported authentication scheme".to_string()),
     }
 
-    fetch_catalog_pages(&endpoint, provider.http_proxy.as_deref(), &pairs).await
+    let (catalog, status) =
+        fetch_catalog_pages(&endpoint, provider.http_proxy.as_deref(), &pairs).await?;
+    Ok((catalog, endpoint, status))
+}
+
+pub(crate) async fn fetch_provider_model_catalog(
+    provider: &Provider,
+    api_key: &ApiKey,
+    client_kind: Option<&str>,
+    user_agent: Option<&str>,
+    request_headers: Option<&BTreeMap<String, String>>,
+) -> Result<Value, String> {
+    let (catalog, _, _) = fetch_provider_model_catalog_with_meta(
+        provider,
+        api_key,
+        client_kind,
+        user_agent,
+        request_headers,
+    )
+    .await?;
+    Ok(catalog)
 }
 
 pub(crate) async fn fetch_provider_model_ids(
@@ -607,7 +743,7 @@ async fn fetch_catalog_pages(
     endpoint: &str,
     http_proxy: Option<&str>,
     headers: &[(String, String)],
-) -> Result<Value, String> {
+) -> Result<(Value, u16), String> {
     let client = crate::services::http_client::outbound_client_builder_for_proxy(http_proxy)?
         .timeout(CATALOG_REQUEST_TIMEOUT)
         .build()
@@ -631,6 +767,7 @@ async fn fetch_catalog_pages(
             .send()
             .await
             .map_err(|error| format!("Failed to fetch models: {error}"))?;
+        let status = response.status().as_u16();
         if !response.status().is_success() {
             return Err(format!("Model discovery returned {}", response.status()));
         }
@@ -647,41 +784,82 @@ async fn fetch_catalog_pages(
         }
         let body: Value = serde_json::from_slice(&bytes)
             .map_err(|error| format!("Failed to parse model catalog: {error}"))?;
-        let is_gemini_response = (endpoint.contains("/v1beta")
+        let is_gemini_endpoint = endpoint.contains("/v1beta")
             || endpoint.contains("/v1alpha")
             || headers
                 .iter()
-                .any(|(name, _)| name.eq_ignore_ascii_case("x-goog-api-key")))
-            && body.get("data").and_then(|v| v.as_array()).is_none()
-            && body.get("models").and_then(|v| v.as_array()).is_some();
-        if is_gemini_response {
-            let gem_models = body["models"].as_array().expect("checked above");
-            if entries.len().saturating_add(gem_models.len()) > MAX_CATALOG_MODELS {
+                .any(|(name, _)| name.eq_ignore_ascii_case("x-goog-api-key"));
+        let is_alt_models_shape = body.get("data").and_then(|v| v.as_array()).is_none()
+            && body
+                .get("models")
+                .and_then(|v| v.as_array())
+                .is_some_and(|arr| {
+                    is_gemini_endpoint
+                        || arr
+                            .iter()
+                            .any(|m| m.get("slug").is_some() || m.get("id").is_some())
+                });
+        if is_alt_models_shape {
+            let models_arr = body["models"].as_array().expect("checked above");
+            if entries.len().saturating_add(models_arr.len()) > MAX_CATALOG_MODELS {
                 return Err("供应商模型目录超出模型数量限制".into());
             }
-            for model in gem_models {
-                let raw_name = model["name"].as_str().unwrap_or("");
-                let id = raw_name.strip_prefix("models/").unwrap_or(raw_name).trim();
-                if id.is_empty() || !seen_ids.insert(id.to_string()) {
-                    continue;
+            if is_gemini_endpoint {
+                for model in models_arr {
+                    let raw_name = model["name"].as_str().unwrap_or("");
+                    let id = raw_name.strip_prefix("models/").unwrap_or(raw_name).trim();
+                    if id.is_empty() || !seen_ids.insert(id.to_string()) {
+                        continue;
+                    }
+                    let mut item = model.clone();
+                    if let Some(obj) = item.as_object_mut() {
+                        obj.insert("id".into(), Value::String(id.to_string()));
+                        if !obj.contains_key("display_name") {
+                            obj.insert(
+                                "display_name".into(),
+                                Value::String(
+                                    model["displayName"].as_str().unwrap_or(id).to_string(),
+                                ),
+                            );
+                        }
+                        obj.entry("api".to_string())
+                            .or_insert_with(|| Value::String("google-generative-ai".to_string()));
+                    }
+                    entries.push(item);
                 }
-                let mut item = serde_json::json!({
-                    "id": id,
-                    "display_name": model["displayName"].as_str().unwrap_or(id),
-                    "api": "google-generative-ai",
-                });
-                if let Some(ctx) = model.get("inputTokenLimit") {
-                    item["inputTokenLimit"] = ctx.clone();
+            } else {
+                // Codex / Zhipu style `{ models: [{ slug, id, ... }] }` catalog shape.
+                for model in models_arr {
+                    let id = model["slug"]
+                        .as_str()
+                        .or_else(|| model["id"].as_str())
+                        .or_else(|| {
+                            model["name"]
+                                .as_str()
+                                .and_then(|n| n.strip_prefix("models/"))
+                        })
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if id.is_empty() || !seen_ids.insert(id.to_string()) {
+                        continue;
+                    }
+                    let mut item = model.clone();
+                    if let Some(obj) = item.as_object_mut() {
+                        let has_valid_id = obj
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.trim().is_empty());
+                        if !has_valid_id {
+                            obj.insert("id".to_string(), Value::String(id.to_string()));
+                        }
+                    }
+                    entries.push(item);
                 }
-                if let Some(out) = model.get("outputTokenLimit") {
-                    item["outputTokenLimit"] = out.clone();
-                }
-                entries.push(item);
             }
-            return Ok(serde_json::json!({
-                "data": entries,
-                "has_more": false,
-            }));
+            let mut result = body;
+            result["data"] = Value::Array(entries);
+            result["has_more"] = Value::Bool(false);
+            return Ok((result, status));
         }
         let models = body["data"]
             .as_array()
@@ -701,7 +879,7 @@ async fn fetch_catalog_pages(
             let mut result = body;
             result["data"] = Value::Array(entries);
             result["has_more"] = Value::Bool(false);
-            return Ok(result);
+            return Ok((result, status));
         }
         let next = body["last_id"]
             .as_str()
@@ -929,6 +1107,8 @@ mod tests {
             fetched_at: "2026-10-28T00:00:00Z".to_string(),
             from_cache: false,
             error: None,
+            endpoint_url: None,
+            http_status: None,
         };
         let result = ModelCatalogResult::from_snapshot(snapshot);
         assert_eq!(result.models.len(), 2);

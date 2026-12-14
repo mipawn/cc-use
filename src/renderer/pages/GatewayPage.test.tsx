@@ -428,6 +428,7 @@ it('restores the provider default address and saves null for it', async () => {
       baseUrl: null,
       authScheme: 'x-api-key',
       userAgent: 'gateway-agent/2.0',
+      strictModelCatalog: false,
     },
   })
   expect(mocks.success).toHaveBeenCalledWith('gateway.saved')
@@ -448,6 +449,7 @@ it('keeps the stored overrides when only the name changes', async () => {
       baseUrl: 'https://gateway.example.com/v1',
       authScheme: 'x-api-key',
       userAgent: 'gateway-agent/2.0',
+      strictModelCatalog: false,
     },
   })
 })
@@ -468,6 +470,7 @@ it('keeps the stored overrides when the bound provider and key change', async ()
       baseUrl: 'https://gateway.example.com/v1',
       authScheme: 'x-api-key',
       userAgent: 'gateway-agent/2.0',
+      strictModelCatalog: false,
     },
   })
 })
@@ -584,6 +587,7 @@ it('saves null when the UA draft is cleared', async () => {
         baseUrl: 'https://gateway.example.com/v1',
         authScheme: 'x-api-key',
         userAgent: null,
+        strictModelCatalog: false,
       },
     }),
   )
@@ -622,7 +626,7 @@ it('keeps validation inline, never echoes secrets and does not save an invalid d
   expect(modalBody().textContent).not.toContain('sk-real')
 })
 
-it('creates without a model query, defaults to auto, and always follows the provider catalog', async () => {
+it('creates without a model query, defaults to auto and passthrough, and follows the provider catalog', async () => {
   mocks.list.mockResolvedValue([])
   await renderPage()
   await openCreate()
@@ -632,8 +636,7 @@ it('creates without a model query, defaults to auto, and always follows the prov
   expect(document.body.querySelector('.ant-collapse-content-active')).toBeNull()
   expect(modalBody().querySelector('input[type="radio"]')).toBeNull()
   expect(modalBody().querySelector('#gateway-model-ids')).toBeNull()
-  expect(modalBody().textContent).toContain('gateway.exposeAllHint')
-  expect(modalBody().textContent).toContain('gateway.manageCatalog')
+  expect(modalBody().textContent).not.toContain('gateway.modelExposure')
   expect(modalBody().textContent).not.toContain('gateway.fetchModels')
   expect(modalBody().textContent).not.toContain('gateway.modelPreview')
   await saveModal()
@@ -641,8 +644,37 @@ it('creates without a model query, defaults to auto, and always follows the prov
     baseUrl: null,
     authScheme: 'auto',
     userAgent: null,
+    strictModelCatalog: false,
   })
   expect(mocks.modelCatalogPreview).not.toHaveBeenCalled()
+})
+
+it('shows soft hint when provider catalog is empty and allows opting into strictModelCatalog', async () => {
+  mocks.list.mockResolvedValue([])
+  mocks.getModelCatalog.mockResolvedValue({
+    models: [],
+    revision: 1,
+    updatedAt: null,
+  })
+  await renderPage()
+  await openCreate()
+  await fill(input('#gateway-name'), 'Strict')
+  await chooseSelect(0, 'DeepSeek')
+  await chooseSelect(1, 'main')
+  expect(modalBody().textContent).toContain('gateway.emptyCatalogSoftHint')
+  expect(modalBody().textContent).toContain('gateway.manageCatalog')
+
+  await click(modalBody().querySelector('.ant-collapse-header'))
+  const strictSwitch = modalBody().querySelector<HTMLButtonElement>('#gateway-strict-catalog')
+  expect(strictSwitch).not.toBeNull()
+  await click(strictSwitch)
+  await saveModal()
+  expect(mocks.create).toHaveBeenCalledWith('Strict', 'provider-1', 'key-1', {
+    baseUrl: null,
+    authScheme: 'auto',
+    userAgent: null,
+    strictModelCatalog: true,
+  })
 })
 
 it('surfaces provider model catalog load errors inline with retry and still allows saving', async () => {
@@ -695,7 +727,7 @@ it('locks draft fields while saving and restores them after a failure', async ()
 
   expect(input('#gateway-name', modalBody())!.disabled).toBe(true)
   expect(input('#gateway-base-url', modalBody())!.disabled).toBe(true)
-  expect(buttonByText('gateway.manageCatalog', modalBody()).disabled).toBe(true)
+  expect(buttonByText('resources.choose', modalBody()).disabled).toBe(true)
   expect(
     modalBody()
       .querySelector<HTMLElement>('.ant-select')!

@@ -43,6 +43,52 @@ const OFFICIAL_PROVIDER_PRIORITY: &[&str] = &[
     "openrouter",
 ];
 
+pub const GPT_CONTEXT_WINDOW_CAP: u64 = 272_000;
+
+const ENDPOINT_ALIASES: &[(&str, &str)] = &[
+    ("opencode.ai/zen", "opencode.ai/inference/openai"),
+    ("opencode.ai/inference", "opencode.ai/inference/openai"),
+    ("opencode.ai/zen/go", "opencode.ai/inference/go/openai"),
+    (
+        "opencode.ai/inference/go",
+        "opencode.ai/inference/go/openai",
+    ),
+];
+
+const BUNDLED_SNAPSHOT_GZ: &[u8] = include_bytes!("../../resources/models-dev-snapshot.json.gz");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelsDevSource {
+    Live,
+    Cache,
+    Bundled,
+}
+
+impl ModelsDevSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::Cache => "cache",
+            Self::Bundled => "bundled",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelMetadataSources {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_reasoning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_efforts: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelsDevModel {
@@ -59,6 +105,8 @@ pub struct ModelsDevModel {
     pub supports_reasoning: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_efforts: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_model_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -98,6 +146,7 @@ pub struct ModelsDevProviderSummary {
 pub struct ModelsDevFetchResult {
     pub index: Arc<ModelsDevIndex>,
     pub from_cache: bool,
+    pub source: ModelsDevSource,
     pub error: Option<String>,
 }
 
@@ -107,6 +156,24 @@ struct CachedDiskEntry {
 }
 
 static MEMORY_CACHE: OnceLock<RwLock<Option<CachedDiskEntry>>> = OnceLock::new();
+static BUNDLED_INDEX: OnceLock<Arc<ModelsDevIndex>> = OnceLock::new();
+
+pub fn bundled_index() -> Arc<ModelsDevIndex> {
+    BUNDLED_INDEX
+        .get_or_init(|| {
+            let decoder = GzDecoder::new(BUNDLED_SNAPSHOT_GZ);
+            let mut decoded = Vec::new();
+            let parsed = decoder
+                .take((MAX_RESPONSE_BYTES + 1) as u64)
+                .read_to_end(&mut decoded)
+                .ok()
+                .filter(|_| decoded.len() <= MAX_RESPONSE_BYTES)
+                .and_then(|_| serde_json::from_slice::<ModelsDevIndex>(&decoded).ok())
+                .unwrap_or_default();
+            Arc::new(parsed)
+        })
+        .clone()
+}
 
 fn memory_cache() -> &'static RwLock<Option<CachedDiskEntry>> {
     MEMORY_CACHE.get_or_init(|| RwLock::new(None))
@@ -169,11 +236,14 @@ pub fn cached_index_sync() -> Option<Arc<ModelsDevIndex>> {
             }
         }
     }
-    let path = path?;
-    let (disk, mtime) = read_disk_cache(&path)?;
-    let arc = Arc::new(disk);
-    write_memory_cache(arc.clone(), mtime);
-    Some(arc)
+    if let Some(path) = path {
+        if let Some((disk, mtime)) = read_disk_cache(&path) {
+            let arc = Arc::new(disk);
+            write_memory_cache(arc.clone(), mtime);
+            return Some(arc);
+        }
+    }
+    Some(bundled_index())
 }
 
 pub fn provider_preference_key(provider_id: &str) -> String {
@@ -303,6 +373,11 @@ pub fn parse_raw_api_json(raw: &[u8], etag: Option<String>) -> Result<ModelsDevI
                 let supports_reasoning = m_val["reasoning"]
                     .as_bool()
                     .or_else(|| reasoning_efforts.as_ref().map(|_| true));
+                let canonical_model_id = m_val["canonical_model_id"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
 
                 models.insert(
                     mid.clone(),
@@ -314,6 +389,7 @@ pub fn parse_raw_api_json(raw: &[u8], etag: Option<String>) -> Result<ModelsDevI
                         supports_image,
                         supports_reasoning,
                         reasoning_efforts,
+                        canonical_model_id,
                     },
                 );
             }
@@ -371,11 +447,28 @@ fn maybe_gunzip(bytes: Vec<u8>, is_gzip: bool) -> Result<Vec<u8>, String> {
 pub async fn fetch_index(http_proxy: Option<&str>) -> ModelsDevFetchResult {
     let path = cache_file_path();
     let result = fetch_index_from_url(MODELS_DEV_API_URL, path.as_deref(), http_proxy).await;
-    if !result.index.providers.is_empty() {
+    if result.source != ModelsDevSource::Bundled && !result.index.providers.is_empty() {
         let mtime = path.as_deref().and_then(file_mtime);
         write_memory_cache(result.index.clone(), mtime);
     }
     result
+}
+
+fn fallback_result(existing: Option<Arc<ModelsDevIndex>>, error: String) -> ModelsDevFetchResult {
+    match existing {
+        Some(index) => ModelsDevFetchResult {
+            index,
+            from_cache: true,
+            source: ModelsDevSource::Cache,
+            error: Some(error),
+        },
+        None => ModelsDevFetchResult {
+            index: bundled_index(),
+            from_cache: true,
+            source: ModelsDevSource::Bundled,
+            error: Some(error),
+        },
+    }
 }
 
 pub(crate) async fn fetch_index_from_url(
@@ -405,11 +498,7 @@ pub(crate) async fn fetch_index_from_url(
         Ok(c) => c,
         Err(err) => {
             log::warn!("models.dev HTTP client init failed: {err}");
-            return ModelsDevFetchResult {
-                index: existing.unwrap_or_else(|| Arc::new(ModelsDevIndex::default())),
-                from_cache: true,
-                error: Some(err),
-            };
+            return fallback_result(existing, err);
         }
     };
 
@@ -426,11 +515,7 @@ pub(crate) async fn fetch_index_from_url(
         Err(err) => {
             let msg = format!("Failed to fetch models.dev: {err}");
             log::warn!("{msg}");
-            return ModelsDevFetchResult {
-                index: existing.unwrap_or_else(|| Arc::new(ModelsDevIndex::default())),
-                from_cache: true,
-                error: Some(msg),
-            };
+            return fallback_result(existing, msg);
         }
     };
 
@@ -439,6 +524,7 @@ pub(crate) async fn fetch_index_from_url(
             return ModelsDevFetchResult {
                 index: cached,
                 from_cache: true,
+                source: ModelsDevSource::Cache,
                 error: None,
             };
         }
@@ -447,11 +533,7 @@ pub(crate) async fn fetch_index_from_url(
     if !response.status().is_success() {
         let msg = format!("models.dev returned HTTP {}", response.status());
         log::warn!("{msg}");
-        return ModelsDevFetchResult {
-            index: existing.unwrap_or_else(|| Arc::new(ModelsDevIndex::default())),
-            from_cache: true,
-            error: Some(msg),
-        };
+        return fallback_result(existing, msg);
     }
 
     let etag = response
@@ -471,11 +553,7 @@ pub(crate) async fn fetch_index_from_url(
         Ok(b) => b,
         Err(err) => {
             log::warn!("{err}");
-            return ModelsDevFetchResult {
-                index: existing.unwrap_or_else(|| Arc::new(ModelsDevIndex::default())),
-                from_cache: true,
-                error: Some(err),
-            };
+            return fallback_result(existing, err);
         }
     };
 
@@ -499,16 +577,13 @@ pub(crate) async fn fetch_index_from_url(
             ModelsDevFetchResult {
                 index: arc,
                 from_cache: false,
+                source: ModelsDevSource::Live,
                 error: None,
             }
         }
         Err(err) => {
             log::warn!("{err}");
-            ModelsDevFetchResult {
-                index: existing.unwrap_or_else(|| Arc::new(ModelsDevIndex::default())),
-                from_cache: true,
-                error: Some(err),
-            }
+            fallback_result(existing, err)
         }
     }
 }
@@ -520,32 +595,74 @@ fn normalize_name(raw: &str) -> String {
         .collect()
 }
 
-fn normalized_url_parts(raw_url: &str) -> Option<(String, String)> {
-    let parsed = url::Url::parse(raw_url.trim()).ok()?;
-    let host = parsed.host_str()?.to_ascii_lowercase();
-    let path = parsed.path().trim_end_matches('/').to_ascii_lowercase();
-    Some((host, path))
+fn is_version_segment(segment: &str) -> bool {
+    let Some(rest) = segment.strip_prefix('v') else {
+        return false;
+    };
+    let digits_end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    if digits_end == 0 {
+        return false;
+    }
+    let tail = &rest[digits_end..];
+    if tail.is_empty() {
+        return true;
+    }
+    if let Some(sub) = tail
+        .strip_prefix("alpha")
+        .or_else(|| tail.strip_prefix("beta"))
+    {
+        return sub.is_empty() || sub.chars().all(|c| c.is_ascii_digit());
+    }
+    false
 }
 
-fn path_prefix_score(provider_path: &str, api_path: &str) -> usize {
-    if provider_path.is_empty() || api_path.is_empty() {
-        return 1;
+/// Normalize an API URL into `host(/segment)*` after stripping trailing version
+/// and standard endpoint segments (`chat/completions`, `responses`, `messages`),
+/// then resolve known endpoint aliases (e.g. OpenCode `/zen` -> `/inference/openai`).
+pub fn endpoint_key(raw_url: &str) -> Option<String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return None;
     }
-    if provider_path == api_path {
-        return provider_path.len() + 100;
-    }
-    let min_len = provider_path.len().min(api_path.len());
-    let common_segments = provider_path
-        .split('/')
-        .zip(api_path.split('/'))
-        .take_while(|(a, b)| a == b)
-        .filter(|(a, _)| !a.is_empty())
-        .count();
-    if common_segments > 0 {
-        common_segments * 10 + min_len
+    let candidate = if trimmed.contains("://") {
+        trimmed.to_string()
     } else {
-        1
+        format!("https://{trimmed}")
+    };
+    let parsed = url::Url::parse(&candidate).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let mut segments: Vec<String> = parsed
+        .path()
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    loop {
+        let len = segments.len();
+        if len >= 2 && segments[len - 1] == "completions" && segments[len - 2] == "chat" {
+            segments.truncate(len - 2);
+        } else if len >= 1
+            && (matches!(segments[len - 1].as_str(), "responses" | "messages")
+                || is_version_segment(&segments[len - 1]))
+        {
+            segments.pop();
+        } else {
+            break;
+        }
     }
+    let key = if segments.is_empty() {
+        host
+    } else {
+        format!("{host}/{}", segments.join("/"))
+    };
+    for &(alias, canonical) in ENDPOINT_ALIASES {
+        if key == alias {
+            return Some(canonical.to_string());
+        }
+    }
+    Some(key)
 }
 
 /// Compute the auto-recommended `models.dev` provider ID ignoring manual overrides.
@@ -558,24 +675,15 @@ pub fn auto_recommended_provider_id(index: &ModelsDevIndex, provider: &Provider)
         }
     }
 
-    if let Some((target_host, target_path)) = normalized_url_parts(&provider.base_url) {
-        let mut best: Option<(usize, &str)> = None;
-        for (pid, entry) in &index.providers {
-            let Some(api_url) = entry.api.as_deref() else {
-                continue;
-            };
-            let Some((api_host, api_path)) = normalized_url_parts(api_url) else {
-                continue;
-            };
-            if api_host == target_host {
-                let score = path_prefix_score(&target_path, &api_path);
-                if best.is_none_or(|(best_score, _)| score > best_score) {
-                    best = Some((score, pid.as_str()));
-                }
-            }
-        }
-        if let Some((_, pid)) = best {
-            return Some(pid.to_string());
+    if let Some(target_key) = endpoint_key(&provider.base_url) {
+        if let Some((pid, _)) = index.providers.iter().find(|(_, entry)| {
+            entry
+                .api
+                .as_deref()
+                .and_then(endpoint_key)
+                .is_some_and(|api_key| api_key == target_key)
+        }) {
+            return Some(pid.clone());
         }
     }
 
@@ -586,21 +694,6 @@ pub fn auto_recommended_provider_id(index: &ModelsDevIndex, provider: &Provider)
                 || normalize_name(&entry.name) == norm_provider_name
             {
                 return Some(pid.clone());
-            }
-        }
-        if norm_provider_name.len() >= 3 {
-            for (pid, entry) in &index.providers {
-                let norm_id = normalize_name(pid);
-                let norm_entry_name = normalize_name(&entry.name);
-                if (norm_id.len() >= 3
-                    && (norm_provider_name.contains(&norm_id)
-                        || norm_id.contains(&norm_provider_name)))
-                    || (norm_entry_name.len() >= 3
-                        && (norm_provider_name.contains(&norm_entry_name)
-                            || norm_entry_name.contains(&norm_provider_name)))
-                {
-                    return Some(pid.clone());
-                }
             }
         }
     }
@@ -675,6 +768,34 @@ fn push_unique(candidates: &mut Vec<String>, seen: &mut HashSet<String>, value: 
     }
 }
 
+fn strip_1m_suffix(id: &str) -> Option<&str> {
+    if id.len() > 4 && id[id.len() - 4..].eq_ignore_ascii_case("[1m]") {
+        let head = id[..id.len() - 4].trim();
+        if !head.is_empty() {
+            return Some(head);
+        }
+    }
+    None
+}
+
+fn replace_between_digits(input: &str, from: char, to: char) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    for (idx, ch) in input.char_indices() {
+        if ch == from
+            && idx > 0
+            && idx + 1 < bytes.len()
+            && bytes[idx - 1].is_ascii_digit()
+            && bytes[idx + 1].is_ascii_digit()
+        {
+            out.push(to);
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn candidate_model_ids(raw_id: &str) -> Vec<String> {
     let trimmed = raw_id.trim();
     if trimmed.is_empty() {
@@ -702,12 +823,50 @@ fn candidate_model_ids(raw_id: &str) -> Vec<String> {
     let snapshot_len = candidates.len();
     for i in 0..snapshot_len {
         let base = candidates[i].clone();
+        if let Some(stripped) = strip_1m_suffix(&base) {
+            push_unique(&mut candidates, &mut seen, stripped);
+        }
+    }
+
+    let snapshot_len = candidates.len();
+    for i in 0..snapshot_len {
+        let base = candidates[i].clone();
         if let Some(stripped) = strip_date_suffix(&base) {
             push_unique(&mut candidates, &mut seen, stripped);
         }
     }
 
+    let snapshot_len = candidates.len();
+    for i in 0..snapshot_len {
+        let base = candidates[i].clone();
+        if base.contains('@') {
+            push_unique(&mut candidates, &mut seen, &base.replace('@', "-"));
+        }
+    }
+
+    let snapshot_len = candidates.len();
+    for i in 0..snapshot_len {
+        let base = candidates[i].clone();
+        let dashed = replace_between_digits(&base, '.', '-');
+        let dotted = replace_between_digits(&base, '-', '.');
+        push_unique(&mut candidates, &mut seen, &dashed);
+        push_unique(&mut candidates, &mut seen, &dotted);
+    }
+
     candidates
+}
+
+pub fn is_gpt_model_id(model_id: &str) -> bool {
+    let lower = model_id.trim().to_ascii_lowercase();
+    let tail = lower.rsplit('/').next().unwrap_or(&lower);
+    tail.starts_with("gpt-") || lower.contains("/gpt-") || lower.contains("-gpt-")
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ModelsDevLookup<'a> {
+    pub model: &'a ModelsDevModel,
+    pub provider_id: &'a str,
+    pub from_exact_provider: bool,
 }
 
 fn find_in_provider<'a>(
@@ -739,11 +898,11 @@ fn completeness_score(model: &ModelsDevModel) -> usize {
         + usize::from(model.reasoning_efforts.is_some())
 }
 
-pub fn lookup_model<'a>(
+pub fn lookup_model_with_context<'a>(
     index: &'a ModelsDevIndex,
     preferred_provider_id: Option<&str>,
     raw_model_id: &str,
-) -> Option<&'a ModelsDevModel> {
+) -> Option<ModelsDevLookup<'a>> {
     if index.providers.is_empty() {
         return None;
     }
@@ -755,7 +914,11 @@ pub fn lookup_model<'a>(
     if let Some(pid) = preferred_provider_id.filter(|s| !s.is_empty()) {
         if let Some(provider) = index.providers.get(pid) {
             if let Some(found) = find_in_provider(provider, &candidates) {
-                return Some(found);
+                return Some(ModelsDevLookup {
+                    model: found,
+                    provider_id: provider.id.as_str(),
+                    from_exact_provider: true,
+                });
             }
         }
     }
@@ -768,40 +931,114 @@ pub fn lookup_model<'a>(
             .or_else(|| index.providers.get(&prefix_lower))
         {
             if let Some(found) = find_in_provider(provider, &candidates) {
-                return Some(found);
+                return Some(ModelsDevLookup {
+                    model: found,
+                    provider_id: provider.id.as_str(),
+                    from_exact_provider: true,
+                });
             }
         }
+    }
+
+    // Canonical vendor fallback: follow canonical_model_id links first, and only
+    // resolve if all valid canonical targets agree on a single vendor entry.
+    let mut canonical_targets: BTreeMap<String, (&'a str, &'a ModelsDevModel)> = BTreeMap::new();
+    for provider in index.providers.values() {
+        if let Some(found) = find_in_provider(provider, &candidates) {
+            if let Some(canonical) = found.canonical_model_id.as_deref() {
+                if let Some((vendor_id, vendor_model_id)) = canonical.split_once('/') {
+                    if let Some(vendor_provider) = index.providers.get(vendor_id) {
+                        if let Some(vendor_model) = vendor_provider.models.get(vendor_model_id) {
+                            canonical_targets.insert(
+                                canonical.to_string(),
+                                (vendor_provider.id.as_str(), vendor_model),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if canonical_targets.len() == 1 {
+        let (vendor_pid, vendor_model) = canonical_targets.into_values().next()?;
+        return Some(ModelsDevLookup {
+            model: vendor_model,
+            provider_id: vendor_pid,
+            from_exact_provider: false,
+        });
     }
 
     for &pid in OFFICIAL_PROVIDER_PRIORITY {
         if let Some(provider) = index.providers.get(pid) {
             if let Some(found) = find_in_provider(provider, &candidates) {
-                return Some(found);
+                if found.canonical_model_id.is_none() {
+                    return Some(ModelsDevLookup {
+                        model: found,
+                        provider_id: provider.id.as_str(),
+                        from_exact_provider: false,
+                    });
+                }
             }
         }
     }
 
-    let mut best: Option<(usize, &ModelsDevModel)> = None;
+    let mut best: Option<(usize, &'a str, &'a ModelsDevModel)> = None;
     for provider in index.providers.values() {
         if let Some(found) = find_in_provider(provider, &candidates) {
+            if found.canonical_model_id.is_some() {
+                continue;
+            }
             let score = completeness_score(found);
-            if best.is_none_or(|(best_score, _)| score > best_score) {
-                best = Some((score, found));
+            if best.is_none_or(|(best_score, _, _)| score > best_score) {
+                best = Some((score, provider.id.as_str(), found));
             }
         }
     }
-    best.map(|(_, model)| model)
+    best.map(|(_, pid, model)| ModelsDevLookup {
+        model,
+        provider_id: pid,
+        from_exact_provider: false,
+    })
 }
 
-/// Merge a supplier `ClientModel` with a reference `ModelsDevModel`.
+pub fn lookup_model<'a>(
+    index: &'a ModelsDevIndex,
+    preferred_provider_id: Option<&str>,
+    raw_model_id: &str,
+) -> Option<&'a ModelsDevModel> {
+    lookup_model_with_context(index, preferred_provider_id, raw_model_id).map(|hit| hit.model)
+}
+
+/// Merge a supplier `ClientModel` with a resolved `ModelsDevLookup`, returning
+/// both the merged model and per-field provenance (`"upstream"` or `"models_dev"`).
 /// Supplier-provided fields always take precedence; `models.dev` only fills gaps.
-pub fn merge_client_model(
+pub fn merge_client_model_with_sources(
     supplier: ClientModel,
-    reference: Option<&ModelsDevModel>,
-) -> ClientModel {
-    let Some(ref_model) = reference else {
-        return supplier;
+    lookup: Option<ModelsDevLookup<'_>>,
+) -> (ClientModel, ModelMetadataSources) {
+    let mut sources = ModelMetadataSources {
+        context_window: supplier
+            .context_window
+            .filter(|v| *v > 0)
+            .map(|_| "upstream".to_string()),
+        max_output_tokens: supplier
+            .max_output_tokens
+            .filter(|v| *v > 0)
+            .map(|_| "upstream".to_string()),
+        supports_image: supplier.supports_image.map(|_| "upstream".to_string()),
+        supports_reasoning: supplier.supports_reasoning.map(|_| "upstream".to_string()),
+        reasoning_efforts: if supplier.supports_reasoning == Some(false) {
+            None
+        } else {
+            model_mapping::normalize_reasoning_efforts(supplier.reasoning_efforts.clone())
+                .map(|_| "upstream".to_string())
+        },
     };
+
+    let Some(hit) = lookup else {
+        return (supplier, sources);
+    };
+    let ref_model = hit.model;
 
     let display_name = {
         let trimmed = supplier.display_name.trim();
@@ -814,30 +1051,65 @@ pub fn merge_client_model(
         }
     };
 
-    let context_window = supplier
-        .context_window
-        .filter(|v| *v > 0)
-        .or(ref_model.context_window);
-    let max_output_tokens = supplier
-        .max_output_tokens
-        .filter(|v| *v > 0)
-        .or(ref_model.max_output_tokens);
-    let supports_image = supplier.supports_image.or(ref_model.supports_image);
+    let context_window = if let Some(ctx) = supplier.context_window.filter(|v| *v > 0) {
+        Some(ctx)
+    } else if let Some(ctx) = ref_model.context_window {
+        sources.context_window = Some("models_dev".to_string());
+        if !hit.from_exact_provider && is_gpt_model_id(&supplier.id) {
+            Some(ctx.min(GPT_CONTEXT_WINDOW_CAP))
+        } else {
+            Some(ctx)
+        }
+    } else {
+        None
+    };
+
+    let max_output_tokens = if let Some(out) = supplier.max_output_tokens.filter(|v| *v > 0) {
+        Some(out)
+    } else if let Some(out) = ref_model.max_output_tokens {
+        sources.max_output_tokens = Some("models_dev".to_string());
+        Some(out)
+    } else {
+        None
+    };
+
+    let supports_image = if let Some(img) = supplier.supports_image {
+        Some(img)
+    } else if let Some(img) = ref_model.supports_image {
+        sources.supports_image = Some("models_dev".to_string());
+        Some(img)
+    } else {
+        None
+    };
+
     let reasoning_efforts = if supplier.supports_reasoning == Some(false) {
         None
+    } else if let Some(sup_efforts) =
+        model_mapping::normalize_reasoning_efforts(supplier.reasoning_efforts)
+    {
+        Some(sup_efforts)
+    } else if let Some(ref_efforts) =
+        model_mapping::normalize_reasoning_efforts(ref_model.reasoning_efforts.clone())
+    {
+        sources.reasoning_efforts = Some("models_dev".to_string());
+        Some(ref_efforts)
     } else {
-        model_mapping::normalize_reasoning_efforts(
-            supplier
-                .reasoning_efforts
-                .or_else(|| ref_model.reasoning_efforts.clone()),
-        )
+        None
     };
-    let supports_reasoning = supplier
-        .supports_reasoning
-        .or(ref_model.supports_reasoning)
-        .or_else(|| reasoning_efforts.as_ref().map(|_| true));
 
-    ClientModel {
+    let supports_reasoning = if let Some(sr) = supplier.supports_reasoning {
+        Some(sr)
+    } else if let Some(sr) = ref_model.supports_reasoning {
+        sources.supports_reasoning = Some("models_dev".to_string());
+        Some(sr)
+    } else if reasoning_efforts.is_some() {
+        sources.supports_reasoning = sources.reasoning_efforts.clone();
+        Some(true)
+    } else {
+        None
+    };
+
+    let merged = ClientModel {
         id: supplier.id,
         display_name,
         context_window,
@@ -846,7 +1118,46 @@ pub fn merge_client_model(
         supports_reasoning,
         reasoning_efforts,
         api: supplier.api,
+    };
+    (merged, sources)
+}
+
+/// Merge a supplier `ClientModel` with a reference `ModelsDevModel`.
+/// Supplier-provided fields always take precedence; `models.dev` only fills gaps.
+pub fn merge_client_model(
+    supplier: ClientModel,
+    reference: Option<&ModelsDevModel>,
+) -> ClientModel {
+    let lookup = reference.map(|model| ModelsDevLookup {
+        model,
+        provider_id: "",
+        from_exact_provider: true,
+    });
+    merge_client_model_with_sources(supplier, lookup).0
+}
+
+pub fn enrich_client_models_with_sources(
+    models: Vec<ClientModel>,
+    index: &ModelsDevIndex,
+    preferred_provider_id: Option<&str>,
+) -> (Vec<ClientModel>, BTreeMap<String, ModelMetadataSources>) {
+    if index.providers.is_empty() {
+        let mut sources = BTreeMap::new();
+        for model in &models {
+            let (_, s) = merge_client_model_with_sources(model.clone(), None);
+            sources.insert(model.id.clone(), s);
+        }
+        return (models, sources);
     }
+    let mut out_models = Vec::with_capacity(models.len());
+    let mut out_sources = BTreeMap::new();
+    for model in models {
+        let lookup = lookup_model_with_context(index, preferred_provider_id, &model.id);
+        let (merged, src) = merge_client_model_with_sources(model, lookup);
+        out_sources.insert(merged.id.clone(), src);
+        out_models.push(merged);
+    }
+    (out_models, out_sources)
 }
 
 pub fn enrich_client_models(
@@ -854,16 +1165,7 @@ pub fn enrich_client_models(
     index: &ModelsDevIndex,
     preferred_provider_id: Option<&str>,
 ) -> Vec<ClientModel> {
-    if index.providers.is_empty() {
-        return models;
-    }
-    models
-        .into_iter()
-        .map(|model| {
-            let reference = lookup_model(index, preferred_provider_id, &model.id);
-            merge_client_model(model, reference)
-        })
-        .collect()
+    enrich_client_models_with_sources(models, index, preferred_provider_id).0
 }
 
 pub fn provider_summaries(index: &ModelsDevIndex) -> Vec<ModelsDevProviderSummary> {
@@ -1158,10 +1460,19 @@ mod tests {
             Some("opencode-go")
         );
 
-        let custom_name = dummy_provider("DeepSeek Proxy", "https://proxy.example.com", "newapi");
+        let exact_name = dummy_provider("DeepSeek", "https://proxy.example.com", "newapi");
         assert_eq!(
-            resolve_provider_id(&index, &custom_name, None).as_deref(),
+            resolve_provider_id(&index, &exact_name, None).as_deref(),
             Some("deepseek")
+        );
+
+        let generic_relay = dummy_provider("DeepSeek Proxy", "https://proxy.example.com", "newapi");
+        assert_eq!(resolve_provider_id(&index, &generic_relay, None), None);
+
+        let zen_alias = dummy_provider("OpenCode Zen", "https://opencode.ai/zen/v1", "custom");
+        assert_eq!(
+            resolve_provider_id(&index, &zen_alias, None).as_deref(),
+            Some("opencode")
         );
 
         assert_eq!(
@@ -1169,9 +1480,82 @@ mod tests {
             None
         );
         assert_eq!(
-            resolve_provider_id(&index, &custom_name, Some("anthropic")).as_deref(),
+            resolve_provider_id(&index, &generic_relay, Some("anthropic")).as_deref(),
             Some("anthropic")
         );
+    }
+
+    #[test]
+    fn bundled_snapshot_decodes_and_contains_core_providers() {
+        let bundled = bundled_index();
+        assert!(bundled.providers.contains_key("anthropic"));
+        assert!(bundled.providers.contains_key("openai"));
+    }
+
+    #[test]
+    fn dot_dash_normalization_canonical_fallback_and_gpt_cap_work() {
+        let raw = serde_json::to_vec(&json!({
+            "anthropic": {
+                "id": "anthropic",
+                "name": "Anthropic",
+                "models": {
+                    "claude-sonnet-4-6": {
+                        "id": "claude-sonnet-4-6",
+                        "name": "Claude Sonnet 4.6",
+                        "limit": { "context": 1000000, "output": 64000 }
+                    }
+                }
+            },
+            "openai": {
+                "id": "openai",
+                "name": "OpenAI",
+                "models": {
+                    "gpt-5": {
+                        "id": "gpt-5",
+                        "name": "GPT-5",
+                        "limit": { "context": 400000, "output": 128000 }
+                    }
+                }
+            },
+            "reseller": {
+                "id": "reseller",
+                "name": "Reseller",
+                "api": "https://reseller.example.com/v1",
+                "models": {
+                    "claude-sonnet-4.6": {
+                        "id": "claude-sonnet-4.6",
+                        "name": "Sonnet Reseller",
+                        "canonical_model_id": "anthropic/claude-sonnet-4-6"
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let index = parse_raw_api_json(&raw, None).unwrap();
+
+        let (enriched, sources) = enrich_client_models_with_sources(
+            vec![
+                ClientModel {
+                    id: "claude-sonnet-4.6".into(),
+                    display_name: "claude-sonnet-4.6".into(),
+                    ..Default::default()
+                },
+                ClientModel {
+                    id: "gpt-5".into(),
+                    display_name: "gpt-5".into(),
+                    ..Default::default()
+                },
+            ],
+            &index,
+            None,
+        );
+        assert_eq!(enriched[0].context_window, Some(1_000_000));
+        assert_eq!(
+            sources["claude-sonnet-4.6"].context_window.as_deref(),
+            Some("models_dev")
+        );
+        // Generic vendor fallback caps GPT context window at 272k
+        assert_eq!(enriched[1].context_window, Some(GPT_CONTEXT_WINDOW_CAP));
     }
 
     #[test]

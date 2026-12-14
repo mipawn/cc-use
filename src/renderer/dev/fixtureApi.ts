@@ -896,6 +896,47 @@ export function createFixtureApi(options: FixtureOptions = {}) {
         return before !== state.gateways.length
       },
     },
+    dshSync: {
+      status: async () => {
+        read('dshSync.status')
+        return {
+          dshHome: '/Users/fixture/.dsh',
+          detected: true,
+          profiles: [
+            {
+              name: 'desktop',
+              path: '/Users/fixture/.dsh/profiles/desktop/cordis.patch.yml',
+              exists: true,
+              syncedRoutes: [],
+            },
+            {
+              name: 'web',
+              path: '/Users/fixture/.dsh/profiles/web/cordis.patch.yml',
+              exists: true,
+              syncedRoutes: [],
+            },
+          ],
+          shadowedByHomePatch: false,
+          hasHeaderPlugin: true,
+        }
+      },
+      apply: async (input) => {
+        mutation('dshSync.apply')
+        return {
+          writtenProfiles: input.profileNames ?? ['desktop', 'web'],
+          syncedRoutes: input.gatewayTokens.map((_, idx) => `cc-use-gw-${idx + 1}`),
+          warnings: [],
+        }
+      },
+      remove: async (profileNames) => {
+        mutation('dshSync.remove')
+        return {
+          writtenProfiles: profileNames ?? ['desktop', 'web'],
+          syncedRoutes: [],
+          warnings: [],
+        }
+      },
+    },
     session: {
       list: async () => clone(sessions),
       get: async (token) => clone(sessions.find((s) => s.sessionToken === token) ?? null),

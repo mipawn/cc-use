@@ -112,6 +112,7 @@ fn connection_config(
         base_url: base_url.map(str::to_string),
         auth_scheme: auth_scheme.to_string(),
         user_agent: user_agent.map(str::to_string),
+        strict_model_catalog: false,
     }
 }
 
@@ -618,6 +619,7 @@ async fn gateway_model_discovery_uses_the_gateway_connection() {
                 base_url: None,
                 auth_scheme: "bearer".to_string(),
                 user_agent: Some("DeepSeek-Harness/0.2".to_string()),
+                strict_model_catalog: false,
             },
             models_dev_provider_id: None,
         },
@@ -1372,6 +1374,7 @@ async fn gateway_path_prefix_and_single_v1_are_merged() {
                 base_url: None,
                 auth_scheme: "bearer".to_string(),
                 user_agent: None,
+                strict_model_catalog: false,
             },
             models_dev_provider_id: None,
         },
@@ -1427,6 +1430,7 @@ async fn gateway_empty_catalogue_is_a_success_and_malformed_is_an_error() {
                 base_url: None,
                 auth_scheme: "bearer".to_string(),
                 user_agent: None,
+                strict_model_catalog: false,
             },
             models_dev_provider_id: None,
         },
@@ -1451,6 +1455,7 @@ async fn gateway_empty_catalogue_is_a_success_and_malformed_is_an_error() {
                 base_url: None,
                 auth_scheme: "bearer".to_string(),
                 user_agent: None,
+                strict_model_catalog: false,
             },
             models_dev_provider_id: None,
         },
@@ -1933,6 +1938,7 @@ async fn gateway_catalogue_pagination_continues_and_dedupes_ids() {
                 base_url: None,
                 auth_scheme: "bearer".to_string(),
                 user_agent: None,
+                strict_model_catalog: false,
             },
             models_dev_provider_id: None,
         },
@@ -1978,7 +1984,18 @@ async fn gateway_always_follows_provider_catalog_and_ignores_legacy_policy_colum
     let (db, path) = open_temp_db();
     let provider = create_provider_at(&db, &format!("http://127.0.0.1:{port}"));
     let key = create_gateway_key(&db, &provider.id, "sk-test");
-    let gateway = gateway_create_inner(&db, "follow-catalog", &provider.id, &key.id, None).unwrap();
+    let strict_cfg = cc_use_lib::models::GatewayConnectionConfig {
+        strict_model_catalog: true,
+        ..Default::default()
+    };
+    let gateway = gateway_create_inner(
+        &db,
+        "follow-catalog",
+        &provider.id,
+        &key.id,
+        Some(&strict_cfg),
+    )
+    .unwrap();
 
     // Simulate a legacy DB row whose retired `gateway_model_policy` column still
     // holds a selected policy or invalid payload: reads and routing must ignore it.
@@ -2358,7 +2375,12 @@ async fn gateway_auto_auth_routes_gemini_anthropic_and_openai_protocols() {
     let provider = create_provider_at(&db, &format!("http://127.0.0.1:{gemini_port}/v1"));
     seed_catalog(&db, &provider.id, &["gemini-2.5-pro"]);
     let key = create_gateway_key(&db, &provider.id, "sk-upstream-gem");
-    let gateway = gateway_create_inner(&db, "auto-gw", &provider.id, &key.id, None).unwrap();
+    let strict_cfg = cc_use_lib::models::GatewayConnectionConfig {
+        strict_model_catalog: true,
+        ..Default::default()
+    };
+    let gateway =
+        gateway_create_inner(&db, "auto-gw", &provider.id, &key.id, Some(&strict_cfg)).unwrap();
     assert_eq!(gateway.connection_config.auth_scheme, "auto");
     let state = build_proxy_state(db);
 
@@ -2418,6 +2440,62 @@ async fn gateway_auto_auth_routes_gemini_anthropic_and_openai_protocols() {
         .await
         .unwrap_err();
     assert_eq!(bad_gem_resp.status(), StatusCode::FORBIDDEN);
+
+    remove_temp_db(&path);
+}
+
+#[tokio::test]
+async fn gateway_default_passthrough_allows_unlisted_models_while_discovery_follows_catalog() {
+    let (port, captured) =
+        start_capture_upstream("/v1/chat/completions", "POST", r#"{"choices":[]}"#).await;
+    let (db, path) = open_temp_db();
+    let provider = create_provider_at(&db, &format!("http://127.0.0.1:{port}"));
+    let key = create_gateway_key(&db, &provider.id, "sk-pass");
+    let gateway = gateway_create_inner(&db, "passthrough-gw", &provider.id, &key.id, None).unwrap();
+    assert!(!gateway.connection_config.strict_model_catalog);
+    let state = build_proxy_state(db);
+
+    // Empty saved catalog still serves empty /v1/models discovery.
+    let disc_resp = proxy_handler(
+        AxumState(state.clone()),
+        gateway_request(&gateway.session_token, "/v1/models", None),
+    )
+    .await
+    .unwrap();
+    let disc_bytes = axum::body::to_bytes(disc_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let disc_json: serde_json::Value = serde_json::from_slice(&disc_bytes).unwrap();
+    assert_eq!(disc_json["data"].as_array().unwrap().len(), 0);
+
+    // Unlisted model inference request passes through in default mode.
+    let infer_req = Request::builder()
+        .method("POST")
+        .uri("/v1/chat/completions")
+        .header("authorization", format!("Bearer {}", gateway.session_token))
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"model":"brand-new-model","messages":[]}"#))
+        .unwrap();
+    let infer_resp = proxy_handler(AxumState(state.clone()), infer_req)
+        .await
+        .unwrap();
+    assert_eq!(infer_resp.status(), StatusCode::OK);
+    {
+        let cap = captured.lock().unwrap();
+        assert_eq!(cap.path, "/v1/chat/completions");
+        assert_eq!(cap.authorization.as_deref(), Some("Bearer sk-pass"));
+    }
+
+    // Encoded traversal path is still rejected before touching upstream.
+    let bad_req = Request::builder()
+        .method("POST")
+        .uri("/v1/%2e%2e/admin")
+        .header("authorization", format!("Bearer {}", gateway.session_token))
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"model":"brand-new-model"}"#))
+        .unwrap();
+    let bad_resp = proxy_handler(AxumState(state), bad_req).await.unwrap_err();
+    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
 
     remove_temp_db(&path);
 }

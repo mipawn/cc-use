@@ -207,6 +207,63 @@
   margin-top: 6px;
   font-size: 12px;
 }
+.diagnosticBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-ant);
+  background: var(--surface-sunken);
+  font-size: 12px;
+}
+.diagnosticMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.rawPre {
+  margin: 0;
+  padding: 12px;
+  max-height: 420px;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-ant);
+  background: var(--surface-sunken);
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.compareGrid {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.compareTable {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-ant);
+  overflow: hidden;
+}
+.compareRow {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12px;
+}
+.compareRow:last-child {
+  border-bottom: 0;
+}
 @media (max-width: 680px) {
   .field {
     grid-template-columns: 1fr;

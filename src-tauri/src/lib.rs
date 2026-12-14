@@ -149,6 +149,10 @@ pub fn run() {
             commands::gateways::gateway_create,
             commands::gateways::gateway_update,
             commands::gateways::gateway_delete,
+            // DSH config sync commands
+            commands::dsh_sync::dsh_sync_status,
+            commands::dsh_sync::dsh_sync_apply,
+            commands::dsh_sync::dsh_sync_remove,
             // Read-only catalogue query from a draft gateway connection (v3.16.0)
             // Terminal commands
             commands::terminal::terminal_launch,

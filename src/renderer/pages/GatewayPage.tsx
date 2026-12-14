@@ -19,7 +19,6 @@ import {
 } from 'antd'
 import {
   ApiOutlined,
-  AppstoreOutlined,
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
@@ -27,6 +26,7 @@ import {
   EyeOutlined,
   PlusOutlined,
   ReloadOutlined,
+  SyncOutlined,
   UndoOutlined,
 } from '@ant-design/icons'
 import SimpleBar from 'simplebar-react'
@@ -44,6 +44,7 @@ import RoutePickerModal from '../components/common/RoutePickerModal'
 import PageHeader from '../components/common/PageHeader'
 import UserAgentField from '../components/UserAgentField'
 import ProviderModelModal from '../components/providers/ProviderModelModal'
+import DshSyncModal from '../components/gateway/DshSyncModal'
 import styles from './GatewayPage.module.css'
 
 const DEFAULT_CONNECTION: GatewayConnectionConfig = { authScheme: 'auto' }
@@ -106,11 +107,14 @@ export default function GatewayPage() {
   const [baseUrl, setBaseUrl] = useState('')
   const [authScheme, setAuthScheme] = useState<GatewayConnectionConfig['authScheme']>('auto')
   const [userAgent, setUserAgent] = useState('')
+  const [strictModelCatalog, setStrictModelCatalog] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [revealed, setRevealed] = useState<Record<string, boolean>>({})
   const [lanToggling, setLanToggling] = useState(false)
   const [catalogModalOpen, setCatalogModalOpen] = useState(false)
+  const [catalogProviderId, setCatalogProviderId] = useState<string | null>(null)
+  const [dshSyncOpen, setDshSyncOpen] = useState(false)
 
   // LAN entries (R8). The backend reports both the active scope and the
   // reachable IPv4 entries; loopback remains the default.
@@ -222,6 +226,7 @@ export default function GatewayPage() {
     setBaseUrl('')
     setAuthScheme(DEFAULT_CONNECTION.authScheme)
     setUserAgent('')
+    setStrictModelCatalog(false)
     setFormError(null)
     setAdvancedOpen(false)
     setModalOpen(true)
@@ -236,8 +241,13 @@ export default function GatewayPage() {
     setBaseUrl(connection.baseUrl?.trim() ?? '')
     setAuthScheme(connection.authScheme)
     setUserAgent(connection.userAgent?.trim() ?? '')
+    setStrictModelCatalog(Boolean(connection.strictModelCatalog))
     setFormError(null)
-    setAdvancedOpen(connection.authScheme !== 'auto' || Boolean(connection.userAgent?.trim()))
+    setAdvancedOpen(
+      connection.authScheme !== 'auto' ||
+        Boolean(connection.userAgent?.trim()) ||
+        Boolean(connection.strictModelCatalog),
+    )
     void fetchApiKeys(gateway.providerId).catch((error) => {
       console.error('Failed to load API keys for gateway:', error)
     })
@@ -271,6 +281,7 @@ export default function GatewayPage() {
       baseUrl: baseUrl.trim() || null,
       authScheme,
       userAgent: userAgent.trim() || null,
+      strictModelCatalog,
     }
     setSaving(true)
     try {
@@ -354,6 +365,9 @@ export default function GatewayPage() {
         description={t('gateway.subtitle')}
         actions={
           <Space>
+            <Button icon={<SyncOutlined />} onClick={() => setDshSyncOpen(true)}>
+              {t('dshSync.openButton')}
+            </Button>
             <Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>
               {t('common.refresh')}
             </Button>
@@ -649,6 +663,11 @@ export default function GatewayPage() {
                             {overrideUa || t('gateway.userAgentFollow')}
                           </span>
                         </Tooltip>
+                        {connectionConfig.strictModelCatalog && (
+                          <Tag color='blue' style={{ marginInlineEnd: 0 }}>
+                            {t('gateway.strictTag')}
+                          </Tag>
+                        )}
                       </div>
                     </div>
                     {(keyUnavailable || providerDisabled) && (
@@ -738,6 +757,42 @@ export default function GatewayPage() {
                     {t('resources.choose')}
                   </Button>
                 </Space>
+                {selectedProvider &&
+                  !catalogsLoading[selectedProvider.id] &&
+                  !catalogErrors[selectedProvider.id] &&
+                  savedModels.length === 0 && (
+                    <div className={styles.fieldHint}>
+                      {t('gateway.emptyCatalogSoftHint')}{' '}
+                      <Button
+                        type='link'
+                        size='small'
+                        style={{ paddingInline: 0, height: 'auto' }}
+                        disabled={saving}
+                        onClick={() => {
+                          setCatalogProviderId(selectedProvider.id)
+                          setCatalogModalOpen(true)
+                        }}
+                      >
+                        {t('gateway.manageCatalog')}
+                      </Button>
+                    </div>
+                  )}
+                {providerId && catalogErrors[providerId] && (
+                  <Alert
+                    type='error'
+                    showIcon
+                    style={{ marginTop: 8 }}
+                    title={t('gateway.catalogLoadFailed')}
+                    action={
+                      <Button
+                        size='small'
+                        onClick={() => void fetchCatalog(providerId).catch(() => {})}
+                      >
+                        {t('common.retry')}
+                      </Button>
+                    }
+                  />
+                )}
               </div>
               <div className={styles.formField}>
                 <div className={styles.fieldHeader}>
@@ -780,53 +835,6 @@ export default function GatewayPage() {
               </div>
             </section>
 
-            <section className={styles.formSection} aria-labelledby='gateway-model-heading'>
-              <div className={styles.fieldHeader}>
-                <h3 id='gateway-model-heading' className={styles.sectionLabel}>
-                  {t('gateway.modelExposure')}
-                </h3>
-                {selectedProvider && (
-                  <Space size={8}>
-                    <span className={styles.selectionCount}>
-                      {t('profiles.followCatalogCount', { count: savedModels.length })}
-                    </span>
-                    <Button
-                      size='small'
-                      disabled={saving}
-                      icon={<AppstoreOutlined />}
-                      onClick={() => setCatalogModalOpen(true)}
-                    >
-                      {t('gateway.manageCatalog')}
-                    </Button>
-                  </Space>
-                )}
-              </div>
-              <div className={styles.catalogSummary}>
-                <div className={styles.fieldHint}>{t('gateway.exposeAllHint')}</div>
-                {providerId && catalogErrors[providerId] && (
-                  <Alert
-                    type='error'
-                    showIcon
-                    title={t('gateway.catalogLoadFailed')}
-                    action={
-                      <Button
-                        size='small'
-                        onClick={() => void fetchCatalog(providerId).catch(() => {})}
-                      >
-                        {t('common.retry')}
-                      </Button>
-                    }
-                  />
-                )}
-                {selectedProvider &&
-                  !catalogsLoading[selectedProvider.id] &&
-                  !catalogErrors[selectedProvider.id] &&
-                  savedModels.length === 0 && (
-                    <div className={styles.fieldHint}>{t('gateway.manageModelsHint')}</div>
-                  )}
-              </div>
-            </section>
-
             <Collapse
               className={styles.advancedPanel}
               activeKey={advancedOpen ? ['advanced'] : []}
@@ -839,6 +847,7 @@ export default function GatewayPage() {
                     <span className={styles.advancedSummary}>
                       {authLabel(authScheme)}
                       {userAgent.trim() ? ` · ${t('gateway.overridden')}` : ''}
+                      {strictModelCatalog ? ` · ${t('gateway.strictTag')}` : ''}
                     </span>
                   ),
                   children: (
@@ -897,6 +906,29 @@ export default function GatewayPage() {
                               : t('gateway.userAgentNoDefault')}
                         </div>
                       </div>
+                      <div className={styles.formField} style={{ gridColumn: '1 / -1' }}>
+                        <Space size={10} align='center'>
+                          <Switch
+                            id='gateway-strict-catalog'
+                            size='small'
+                            disabled={saving}
+                            checked={strictModelCatalog}
+                            aria-label={t('gateway.strictModelCatalog')}
+                            onChange={(checked) => {
+                              setFormError(null)
+                              setStrictModelCatalog(checked)
+                            }}
+                          />
+                          <label
+                            htmlFor='gateway-strict-catalog'
+                            className={styles.fieldLabel}
+                            style={{ marginBottom: 0, cursor: 'pointer' }}
+                          >
+                            {t('gateway.strictModelCatalog')}
+                          </label>
+                        </Space>
+                        <div className={styles.fieldHint}>{t('gateway.strictModelCatalogHint')}</div>
+                      </div>
                     </div>
                   ),
                 },
@@ -905,16 +937,35 @@ export default function GatewayPage() {
           </div>
         </SimpleBar>
       </Modal>
-      {catalogModalOpen && selectedProvider && (
-        <ProviderModelModal
-          provider={selectedProvider}
-          apiKeys={apiKeys[selectedProvider.id] ?? []}
-          onClose={() => {
-            setCatalogModalOpen(false)
-            void fetchCatalog(selectedProvider.id).catch(() => {})
-          }}
-        />
-      )}
+      {catalogModalOpen && (catalogProviderId ? providersById.get(catalogProviderId) : selectedProvider) && (() => {
+        const targetProvider = catalogProviderId
+          ? providersById.get(catalogProviderId)
+          : selectedProvider
+        if (!targetProvider) return null
+        return (
+          <ProviderModelModal
+            provider={targetProvider}
+            apiKeys={apiKeys[targetProvider.id] ?? []}
+            onClose={() => {
+              setCatalogModalOpen(false)
+              setCatalogProviderId(null)
+              void fetchCatalog(targetProvider.id).catch(() => {})
+            }}
+          />
+        )
+      })()}
+      <DshSyncModal
+        open={dshSyncOpen}
+        gateways={gateways}
+        providersById={providersById}
+        catalogs={catalogs}
+        onManageProviderModels={(pid) => {
+          setDshSyncOpen(false)
+          setCatalogProviderId(pid)
+          setCatalogModalOpen(true)
+        }}
+        onClose={() => setDshSyncOpen(false)}
+      />
     </div>
   )
 }

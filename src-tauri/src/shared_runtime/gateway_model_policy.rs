@@ -127,6 +127,33 @@ pub fn canonical_inference_path(path: &str) -> Option<&str> {
 
 pub type PolicyError = (StatusCode, &'static str);
 
+/// Validate a gateway request envelope in default passthrough mode.
+/// Rejects CONNECT tunneling and malformed traversal paths without restricting
+/// models to the saved provider catalog.
+pub fn validate_gateway_passthrough_envelope(
+    method: &Method,
+    path_query: &str,
+) -> Result<(), PolicyError> {
+    if *method == Method::CONNECT {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Gateway does not support CONNECT tunneling",
+        ));
+    }
+    let path = path_query.split_once('?').map_or(path_query, |(p, _)| p);
+    let lower = path.to_ascii_lowercase();
+    if path.contains("//")
+        || path.contains('\\')
+        || path.contains("..")
+        || lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+    {
+        return Err((StatusCode::BAD_REQUEST, "Gateway request path is invalid"));
+    }
+    Ok(())
+}
+
 /// Validate a gateway request envelope against the bound provider's saved model
 /// catalog before any upstream connection is opened.
 pub fn validate_gateway_envelope(

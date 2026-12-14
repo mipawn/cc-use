@@ -1,33 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Button, Checkbox, Input, Select, Typography } from 'antd'
+import { Button, Checkbox, Input, Typography } from 'antd'
 import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
-import type { ModelApiProtocol } from '@shared/types'
 import {
   normalizeEfforts,
-  REASONING_EFFORT_OPTIONS,
   type CatalogMode,
   type ClientCatalog,
   type ClientModel,
   type ClientModelConfig,
 } from '../../utils/modelMapping'
 import ModelCapabilityBadges from './ModelCapabilityBadges'
+import ModelEditModal from './ModelEditModal'
 import { useModelEditorActions, type ModelEditorActions } from './ModelEditorView'
 import styles from './ModelMappingEditor.module.css'
 
 const { Text } = Typography
 const EMPTY_MODELS: ClientModel[] = []
-const EFFORT_OPTION_ITEMS = REASONING_EFFORT_OPTIONS.map((effort) => ({
-  value: effort,
-  label: effort,
-}))
-
-const MODEL_API_PROTOCOLS: ModelApiProtocol[] = [
-  'openai-responses',
-  'openai-completions',
-  'anthropic-messages',
-  'google-generative-ai',
-]
 
 const unique = (models: ClientModel[]) => [
   ...new Map(models.map((model) => [model.id, model])).values(),
@@ -35,13 +23,6 @@ const unique = (models: ClientModel[]) => [
 
 const positiveInt = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined
-
-const parseOptionalTokens = (raw: string): number | undefined => {
-  const digits = raw.replace(/[,\s_]/gu, '')
-  if (!digits) return undefined
-  const parsed = Number(digits)
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined
-}
 
 const mergeEffectiveModel = (
   configured: ClientModel | undefined,
@@ -132,7 +113,7 @@ export default function ModelCatalogManager({
   const strategy = initialDraft?.strategy ?? value.catalogMode
   const [models, setModels] = useState<ClientModel[]>(initialDraft?.models ?? value.models)
   const [manual, setManual] = useState<ModelManualEntry | null>(initialDraft?.manual ?? null)
-  const [renaming, setRenaming] = useState<string>()
+  const [editingModel, setEditingModel] = useState<ClientModel | null>(null)
   const [search, setSearch] = useState(initialDraft?.search ?? '')
   const [selectedOnly, setSelectedOnly] = useState(initialDraft?.selectedOnly ?? false)
   const [error, setError] = useState('')
@@ -161,6 +142,46 @@ export default function ModelCatalogManager({
       const additions = incoming.filter((item) => !existing.has(item.id))
       return additions.length ? [...previous, ...additions] : previous
     })
+    setError('')
+  }, [])
+  const mergeEnrichedModels = useCallback((enrichedList: ClientModel[]) => {
+    if (!enrichedList.length) return
+    const byId = new Map(enrichedList.map((item) => [item.id, item]))
+    setModels((previous) =>
+      previous.map((current) => {
+        const enriched = byId.get(current.id)
+        if (!enriched) return current
+        const next: ClientModel = { ...current }
+        if (
+          (!next.displayName.trim() || next.displayName.trim() === next.id) &&
+          enriched.displayName.trim() &&
+          enriched.displayName.trim() !== next.displayName.trim()
+        ) {
+          next.displayName = enriched.displayName.trim()
+        }
+        if (!next.contextWindow && enriched.contextWindow) {
+          next.contextWindow = enriched.contextWindow
+        }
+        if (!next.maxOutputTokens && enriched.maxOutputTokens) {
+          next.maxOutputTokens = enriched.maxOutputTokens
+        }
+        if (next.supportsImage === undefined && enriched.supportsImage !== undefined) {
+          next.supportsImage = enriched.supportsImage
+        }
+        if (next.supportsReasoning === undefined && enriched.supportsReasoning !== undefined) {
+          next.supportsReasoning = enriched.supportsReasoning
+        }
+        if (
+          next.supportsReasoning !== false &&
+          !next.reasoningEfforts?.length &&
+          enriched.reasoningEfforts?.length
+        ) {
+          next.reasoningEfforts = enriched.reasoningEfforts
+          if (next.supportsReasoning === undefined) next.supportsReasoning = true
+        }
+        return next
+      }),
+    )
     setError('')
   }, [])
 
@@ -205,16 +226,8 @@ export default function ModelCatalogManager({
     back,
     confirmText: t(providerManagement ? 'keys.catalogSave' : 'keys.applyModelDraft'),
     mergeModels,
+    mergeEnrichedModels,
   })
-
-  const modelApiOptions = useMemo(
-    () =>
-      MODEL_API_PROTOCOLS.map((protocol) => ({
-        value: protocol,
-        label: t(`keys.modelApiOptions.${protocol}`),
-      })),
-    [t],
-  )
 
   const matchesSearch = (model: ClientModel) =>
     `${model.id} ${model.displayName} ${models.find((entry) => entry.id === model.id)?.displayName ?? ''}`
@@ -268,118 +281,9 @@ export default function ModelCatalogManager({
     }
   }
 
-  const renderInlineEditor = (
-    model: ClientModel,
-    configured: ClientModel | undefined,
-    effective: ClientModel,
-  ) => (
-    <div className={styles.inlineEditFields}>
-      <Input
-        size='small'
-        autoFocus
-        disabled={disabled}
-        value={configured?.displayName ?? model.displayName}
-        placeholder={t('keys.clientModelNamePlaceholder')}
-        aria-label={`${model.id} ${t('keys.clientModelName')}`}
-        onChange={(event) => replaceOne({ ...(configured ?? model), displayName: event.target.value })}
-        onPressEnter={() => setRenaming(undefined)}
-      />
-      <div className={styles.capacityInputs}>
-        <Input
-          size='small'
-          disabled={disabled}
-          value={
-            configured?.contextWindow !== undefined
-              ? String(configured.contextWindow)
-              : effective.contextWindow !== undefined
-                ? String(effective.contextWindow)
-                : ''
-          }
-          placeholder={t('keys.contextWindowPlaceholder')}
-          aria-label={`${model.id} ${t('keys.contextWindow')}`}
-          onChange={(event) =>
-            replaceOne({
-              ...(configured ?? model),
-              contextWindow: parseOptionalTokens(event.target.value),
-            })
-          }
-          onPressEnter={() => setRenaming(undefined)}
-        />
-        <Input
-          size='small'
-          disabled={disabled}
-          value={
-            configured?.maxOutputTokens !== undefined
-              ? String(configured.maxOutputTokens)
-              : effective.maxOutputTokens !== undefined
-                ? String(effective.maxOutputTokens)
-                : ''
-          }
-          placeholder={t('keys.maxOutputTokensPlaceholder')}
-          aria-label={`${model.id} ${t('keys.maxOutputTokens')}`}
-          onChange={(event) =>
-            replaceOne({
-              ...(configured ?? model),
-              maxOutputTokens: parseOptionalTokens(event.target.value),
-            })
-          }
-          onPressEnter={() => setRenaming(undefined)}
-        />
-        <Checkbox
-          checked={effective.supportsImage === true}
-          indeterminate={effective.supportsImage === undefined}
-          disabled={disabled}
-          aria-label={`${model.id} ${t('keys.supportsImage')}`}
-          onChange={(event) =>
-            replaceOne({
-              ...(configured ?? model),
-              supportsImage: event.target.checked,
-            })
-          }
-        >
-          {t('keys.supportsImageShort')}
-        </Checkbox>
-        <Select
-          mode='multiple'
-          size='small'
-          allowClear
-          disabled={disabled}
-          className={styles.effortSelect}
-          value={effective.reasoningEfforts ?? []}
-          placeholder={t('keys.reasoningEffortsPlaceholder')}
-          aria-label={`${model.id} ${t('keys.reasoningEfforts')}`}
-          options={EFFORT_OPTION_ITEMS}
-          onChange={(nextEfforts) => {
-            const cleaned = normalizeEfforts(nextEfforts)
-            replaceOne({
-              ...(configured ?? model),
-              reasoningEfforts: cleaned,
-              supportsReasoning: cleaned ? true : false,
-            })
-          }}
-        />
-        <Select
-          size='small'
-          allowClear
-          disabled={disabled}
-          className={styles.effortSelect}
-          value={effective.api ?? undefined}
-          placeholder={t('keys.modelApi')}
-          aria-label={`${model.id} ${t('keys.modelApi')}`}
-          options={modelApiOptions}
-          onChange={(nextApi: ModelApiProtocol | undefined) => {
-            replaceOne({
-              ...(configured ?? model),
-              api: nextApi ?? undefined,
-            })
-          }}
-        />
-        <Button size='small' type='link' onClick={() => setRenaming(undefined)}>
-          {t('common.confirm')}
-        </Button>
-      </div>
-    </div>
-  )
+  const openEditModal = (effective: ClientModel) => {
+    setEditingModel(effective)
+  }
 
   return (
     <div className={styles.manager}>
@@ -508,11 +412,7 @@ export default function ModelCatalogManager({
                 <div className={styles.catalogRow} key={model.id} data-model-row={model.id}>
                   <div className={styles.modelIdentity}>
                     <code>{model.id}</code>
-                    {renaming === model.id ? (
-                      renderInlineEditor(model, model, effective)
-                    ) : (
-                      <Text type='secondary'>{model.displayName}</Text>
-                    )}
+                    <Text type='secondary'>{model.displayName}</Text>
                   </div>
                   <ModelCapabilityBadges model={effective} showApi />
                   <Button
@@ -521,7 +421,7 @@ export default function ModelCatalogManager({
                     icon={<EditOutlined />}
                     disabled={disabled}
                     aria-label={`${model.id} ${t('keys.renameModel')}`}
-                    onClick={() => setRenaming(renaming === model.id ? undefined : model.id)}
+                    onClick={() => openEditModal(effective)}
                   />
                   <Button
                     type='text'
@@ -571,11 +471,7 @@ export default function ModelCatalogManager({
                 />
                 <div className={styles.modelIdentity}>
                   <code>{model.id}</code>
-                  {renaming === model.id ? (
-                    renderInlineEditor(model, configured, effective)
-                  ) : (
-                    <Text type='secondary'>{configured?.displayName || model.displayName}</Text>
-                  )}
+                  <Text type='secondary'>{configured?.displayName || model.displayName}</Text>
                 </div>
                 <ModelCapabilityBadges model={effective} />
                 <span className={styles.cacheBadge}>
@@ -593,7 +489,7 @@ export default function ModelCatalogManager({
                   icon={<EditOutlined />}
                   disabled={disabled || !checked}
                   aria-label={`${model.id} ${t('keys.renameModel')}`}
-                  onClick={() => setRenaming(renaming === model.id ? undefined : model.id)}
+                  onClick={() => openEditModal(effective)}
                 />
                 {configured && (
                   <Button
@@ -624,6 +520,16 @@ export default function ModelCatalogManager({
           {error}
         </Text>
       )}
+      <ModelEditModal
+        open={editingModel !== null}
+        model={editingModel}
+        onEnrichModel={onEnrichManualModel}
+        onSave={(next) => {
+          replaceOne(next)
+          setEditingModel(null)
+        }}
+        onCancel={() => setEditingModel(null)}
+      />
     </div>
   )
 }

@@ -342,6 +342,12 @@ function buildApi(): Api {
       stop: () => invoke('codex_app_stop'),
       getActiveProject: () => invoke<string | null>('codex_app_get_active_project'),
     },
+    dshSync: {
+      status: () => invoke('dsh_sync_status'),
+      apply: (input) => invoke('dsh_sync_apply', { input }),
+      remove: (profileNames) =>
+        invoke('dsh_sync_remove', profileNames ? { profileNames } : {}),
+    },
   }
 }
 

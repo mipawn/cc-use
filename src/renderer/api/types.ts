@@ -33,6 +33,9 @@ import type {
   ProxySession,
   Gateway,
   GatewayConnectionConfig,
+  DshSyncStatus,
+  DshSyncApplyInput,
+  DshSyncResult,
   ProviderModelCatalog,
   ProviderModelQueryConfig,
   ClientModel,
@@ -433,6 +436,11 @@ export interface Api {
     launch: (projectId: string) => Promise<string>
     stop: () => Promise<void>
     getActiveProject: () => Promise<string | null>
+  }
+  dshSync: {
+    status: () => Promise<DshSyncStatus>
+    apply: (input: DshSyncApplyInput) => Promise<DshSyncResult>
+    remove: (profileNames?: string[]) => Promise<DshSyncResult>
   }
 }
 

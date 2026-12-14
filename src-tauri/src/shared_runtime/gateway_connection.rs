@@ -66,6 +66,7 @@ pub struct GatewayConnection {
     pub effective_base_url: String,
     pub auth_scheme: GatewayAuthScheme,
     pub user_agent_override: Option<String>,
+    pub strict_model_catalog: bool,
     /// The bound key's value; never logged or serialized.
     api_key_value: String,
     pub http_proxy: Option<String>,
@@ -107,10 +108,12 @@ pub fn normalize_config(
         raw => GatewayAuthScheme::parse(raw).ok_or_else(|| INVALID_AUTH_SCHEME.to_string())?,
     };
     let user_agent = user_agent::validate(config.and_then(|value| value.user_agent.as_deref()))?;
+    let strict_model_catalog = config.is_some_and(|value| value.strict_model_catalog);
     Ok(GatewayConnectionConfig {
         base_url,
         auth_scheme: auth_scheme.as_str().to_string(),
         user_agent,
+        strict_model_catalog,
     })
 }
 
@@ -134,6 +137,7 @@ pub fn resolve(
         effective_base_url,
         auth_scheme,
         user_agent_override: config.user_agent,
+        strict_model_catalog: config.strict_model_catalog,
         api_key_value: api_key.value.clone(),
         http_proxy: provider
             .http_proxy
@@ -165,6 +169,8 @@ pub fn config_from_json(raw: Option<&str>) -> Result<Option<GatewayConnectionCon
         auth_scheme: Option<String>,
         #[serde(default)]
         user_agent: Option<String>,
+        #[serde(default)]
+        strict_model_catalog: bool,
     }
     let stored: Stored =
         serde_json::from_str(raw).map_err(|_| INVALID_STORED_CONFIG.to_string())?;
@@ -179,6 +185,7 @@ pub fn config_from_json(raw: Option<&str>) -> Result<Option<GatewayConnectionCon
         base_url: normalize_optional(stored.base_url.as_deref()),
         auth_scheme: auth_scheme.as_str().to_string(),
         user_agent: normalize_optional(stored.user_agent.as_deref()),
+        strict_model_catalog: stored.strict_model_catalog,
     }))
 }
 
@@ -583,6 +590,7 @@ mod tests {
             base_url: base_url.map(str::to_string),
             auth_scheme: scheme.to_string(),
             user_agent: ua.map(str::to_string),
+            strict_model_catalog: false,
         }
     }
 
@@ -706,6 +714,7 @@ mod tests {
             effective_base_url: "https://example.com".to_string(),
             auth_scheme: GatewayAuthScheme::Bearer,
             user_agent_override: None,
+            strict_model_catalog: false,
             api_key_value: "sk-real".to_string(),
             http_proxy: None,
         };
@@ -727,6 +736,7 @@ mod tests {
             effective_base_url: "https://example.com".to_string(),
             auth_scheme: GatewayAuthScheme::XApiKey,
             user_agent_override: None,
+            strict_model_catalog: false,
             api_key_value: "sk-real".to_string(),
             http_proxy: None,
         };
@@ -748,6 +758,7 @@ mod tests {
             effective_base_url: "https://example.com".to_string(),
             auth_scheme: GatewayAuthScheme::None,
             user_agent_override: None,
+            strict_model_catalog: false,
             api_key_value: "sk-real".to_string(),
             http_proxy: None,
         };
@@ -772,6 +783,7 @@ mod tests {
             effective_base_url: "https://example.com".to_string(),
             auth_scheme: GatewayAuthScheme::Bearer,
             user_agent_override: Some("gateway-agent/9".to_string()),
+            strict_model_catalog: false,
             api_key_value: "sk-real".to_string(),
             http_proxy: None,
         };
@@ -794,6 +806,7 @@ mod tests {
             effective_base_url: "https://example.com".to_string(),
             auth_scheme: GatewayAuthScheme::Bearer,
             user_agent_override: None,
+            strict_model_catalog: false,
             api_key_value: "sk-real".to_string(),
             http_proxy: None,
         };
@@ -855,6 +868,7 @@ mod tests {
             effective_base_url: "https://gateway.example.com/relay".to_string(),
             auth_scheme: GatewayAuthScheme::Bearer,
             user_agent_override: None,
+            strict_model_catalog: false,
             api_key_value: "sk-real".to_string(),
             http_proxy: None,
         };
@@ -888,6 +902,7 @@ mod tests {
             effective_base_url: "https://example.com".to_string(),
             auth_scheme: GatewayAuthScheme::None,
             user_agent_override: None,
+            strict_model_catalog: false,
             api_key_value: "sk-real".to_string(),
             http_proxy: None,
         };
@@ -972,6 +987,7 @@ mod tests {
             base_url: Some("https://gateway.example.com".to_string()),
             auth_scheme: "bearer".to_string(),
             user_agent: None,
+            strict_model_catalog: false,
         })
         .unwrap();
         assert_eq!(
@@ -980,6 +996,7 @@ mod tests {
         );
         let parsed = config_from_json(Some(&raw)).unwrap().expect("config");
         assert_eq!(parsed.auth_scheme, "bearer");
+        assert!(!parsed.strict_model_catalog);
     }
 
     #[test]
@@ -989,6 +1006,7 @@ mod tests {
             effective_base_url: "https://example.com".to_string(),
             auth_scheme: GatewayAuthScheme::Bearer,
             user_agent_override: None,
+            strict_model_catalog: false,
             api_key_value: "sk-real\r\nx-injected: 1".to_string(),
             http_proxy: None,
         };
@@ -1004,6 +1022,7 @@ mod tests {
             effective_base_url: "https://example.com".to_string(),
             auth_scheme: GatewayAuthScheme::Auto,
             user_agent_override: None,
+            strict_model_catalog: false,
             api_key_value: "sk-upstream".to_string(),
             http_proxy: None,
         };

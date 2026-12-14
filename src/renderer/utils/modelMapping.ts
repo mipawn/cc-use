@@ -1,5 +1,5 @@
-import type { ClientKind, ClientModel } from '@shared/types'
-export type { ClientModel } from '@shared/types'
+import type { ClientKind, ClientModel, ModelMetadataSources } from '@shared/types'
+export type { ClientModel, ModelMetadataSources } from '@shared/types'
 
 export const CLAUDE_CODE_TIER_ENV_KEYS = {
   opus: 'ANTHROPIC_DEFAULT_OPUS_MODEL',
@@ -54,6 +54,13 @@ export interface ClientCatalog {
   fetchedAt: string
   error?: string
   matchedModelsDevProvider?: string
+  endpointUrl?: string
+  httpStatus?: number
+  modelsDevSource?: 'live' | 'cache' | 'bundled' | string
+  modelsDevError?: string
+  rawCatalog?: Record<string, unknown>
+  modelSources?: Record<string, ModelMetadataSources>
+  nonChatModelIds?: string[]
 }
 
 /** Match the exact client ID, including the supported 1M spelling offered by Code. */

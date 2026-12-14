@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Modal, Spin, Tag, Typography } from 'antd'
-import { CloudDownloadOutlined } from '@ant-design/icons'
+import { CloudDownloadOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
 import SimpleBar from 'simplebar-react'
 import type {
@@ -45,8 +45,20 @@ export default function ProviderModelModal({
   const [saveError, setSaveError] = useState<string | null>(null)
   const [reading, setReading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [enrichingAll, setEnrichingAll] = useState(false)
   const [loadVersion, setLoadVersion] = useState(0)
   const [actions, setActions] = useState<ModelEditorActions | null>(null)
+  const actionsRef = useRef(actions)
+  actionsRef.current = actions
+  const activeContextRef = useRef('')
+  activeContextRef.current = `${provider.id}:${loadVersion}`
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const [apiKeyId, setApiKeyId] = useState<string | undefined>(
     apiKeys.length === 1 ? apiKeys[0].id : undefined,
   )
@@ -174,6 +186,49 @@ export default function ProviderModelModal({
     [provider.id],
   )
 
+  const handleBatchEnrich = async () => {
+    const enrichFn = getApi().provider.enrichModels
+    if (!enrichFn || enrichingAll || draftModels.length === 0) return
+    const requestContext = `${provider.id}:${loadVersion}`
+    const snapshotBefore = new Map(draftModels.map((item) => [item.id, item]))
+    setEnrichingAll(true)
+    try {
+      const res = await enrichFn({ providerId: provider.id, models: draftModels })
+      if (!mountedRef.current || activeContextRef.current !== requestContext) return
+      let updatedCount = 0
+      for (const enriched of res.models) {
+        const prev = snapshotBefore.get(enriched.id)
+        if (!prev) continue
+        const changed =
+          ((!prev.displayName.trim() || prev.displayName.trim() === prev.id) &&
+            Boolean(enriched.displayName.trim()) &&
+            enriched.displayName.trim() !== prev.displayName.trim()) ||
+          (!prev.contextWindow && Boolean(enriched.contextWindow)) ||
+          (!prev.maxOutputTokens && Boolean(enriched.maxOutputTokens)) ||
+          (prev.supportsImage === undefined && enriched.supportsImage !== undefined) ||
+          (prev.supportsReasoning === undefined && enriched.supportsReasoning !== undefined) ||
+          (prev.supportsReasoning !== false &&
+            !prev.reasoningEfforts?.length &&
+            Boolean(enriched.reasoningEfforts?.length))
+        if (changed) updatedCount += 1
+      }
+      if (updatedCount > 0) {
+        actionsRef.current?.mergeEnrichedModels?.(res.models)
+        message.success(t('keys.batchEnrichSuccess', { count: updatedCount }))
+      } else {
+        message.info(t('keys.batchEnrichNoChange'))
+      }
+    } catch (error) {
+      if (mountedRef.current && activeContextRef.current === requestContext) {
+        message.error(String(error))
+      }
+    } finally {
+      if (mountedRef.current && activeContextRef.current === requestContext) {
+        setEnrichingAll(false)
+      }
+    }
+  }
+
   const save = async (models: ProviderModelCatalog['models']) => {
     if (!snapshot || reading || saving) return
     setSaving(true)
@@ -268,6 +323,16 @@ export default function ProviderModelModal({
               </Typography.Text>
             </div>
             <div className={styles.catalogHeaderActions}>
+              {draftModels.length > 0 && (
+                <Button
+                  icon={<ThunderboltOutlined />}
+                  loading={enrichingAll}
+                  disabled={saving || reading}
+                  onClick={() => void handleBatchEnrich()}
+                >
+                  {t('keys.batchEnrich')}
+                </Button>
+              )}
               {importTrigger}
               {embedded && (
                 <Button
