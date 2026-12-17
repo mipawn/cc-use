@@ -1,170 +1,135 @@
 # CC Use
 
-A desktop configuration manager for **Claude Code / Grok Build / Codex Desktop / Claude Desktop**. CC Use manages providers, keys, the local gateway, and desktop config takeover so multiple clients can share one observable key system.
+A local AI coding client gateway and API key workbench for macOS. CC Use centralizes upstream providers and keys, decouples per-client profiles, exposes a multi-protocol local API gateway, and aggregates token usage, cache hit rates, latency, and quota across your clients.
 
-[中文文档](./README.md)
+[中文文档](./README.md) · [Releases](https://github.com/mipawn/cc-use/releases) · [Changelog](./CHANGELOG.md)
 
-> **3.15.0 Update**: Persistent gateway outlets and a menu-bar-only mode; models are now added explicitly and the console no longer shows failures as successes. See [CHANGELOG](./CHANGELOG.md) and [v3.15.0 docs](./docs/v3.15.0/README.md).
+> **Platform support**: Starting from `3.0`, **macOS only** (Apple Silicon / Intel) is supported. Windows builds stopped at `2.3.x` and are no longer maintained.
 >
-> **3.0 Architecture Update**: The local proxy is now an independent `cc-use-daemon` process, with instance identity explicitly modeled at launch time.
->
-> **⚠️ Platform change**: Starting from 3.0, **only macOS is supported** — Windows builds are no longer published, and Windows-specific code is no longer maintained.
->
-> **Historical migrations**: [From 1.x](./guides/MIGRATION_EN.md) · [From 0.x (cc-switch)](./guides/MIGRATION_FROM_CC_SWITCH_EN.md)
+> **Historical migrations**: [From 1.x (Electron)](./guides/MIGRATION_EN.md) · [From 0.x (cc-switch)](./guides/MIGRATION_FROM_CC_SWITCH_EN.md)
+
+---
+
+## What Problems It Solves
+
+Using Claude Code, Codex Desktop, Claude Desktop, Grok Build, and third-party relays together usually runs into four recurring issues: scattered plain-text keys, disruptive route switching, opaque usage/quota visibility, and subtle upstream compatibility quirks.
+
+1. **Scattered API keys and plain-text exposure**
+   - CC Use keeps real upstream keys inside a resident local daemon (`cc-use-daemon`). Terminals and desktop clients only receive short-lived session tokens or local gateway keys—never your real upstream secrets.
+2. **Rigid per-client configs that require file edits or restarts to switch routes**
+   - **Providers / Keys** are decoupled from **Client Profiles**: multiple profiles can share a single key, or you can rotate to another key under the same provider in one click directly on a profile card. Running CLI instances hot-switch on the fly, and Desktop clients support one-click takeover and official config restore.
+   - For external tools (such as DSH), CC Use provides a multi-protocol local API gateway with one-click DSH sync.
+3. **Lack of visibility into token cost, cache efficiency, speed, and remaining quota**
+   - Combines gateway request logs with read-only indexing of local Antigravity Desktop / CLI session databases into one ledger: today's overview, 52-week activity heatmap, cache read/write hit rates, time to first token (TTFT), output speed (`tok/s`), and a terminal-style live console.
+   - Quota queries operate per API key with one-click "Refresh all quotas", metering windows (5h / weekly / monthly), and an optional three-line color Claude Code status line HUD.
+4. **Protocol and relay edge cases across upstream providers**
+   - A unified provider **Model Catalog** acts as the single source of truth—with `/v1/models` raw response inspection, field-source diagnostics, and live + offline `models.dev` metadata enrichment (context window, max output, vision, reasoning levels). Optional compatibility helpers cover Codex Responses cross-resource history rectification, OpenCode Go dynamic session headers, and Claude Code Auto mode local classifier env injection.
+
+---
 
 ## Screenshots
 
-These screenshots show the current UI using demo data.
+All screenshots below use isolated synthetic demo data and show the Overview, Providers & Keys, Client Profiles, API Gateway, Usage Statistics, and Settings views.
 
-|                    Workspace                    |                      Providers & Keys                      |
-| :---------------------------------------------: | :--------------------------------------------------------: |
-| ![Workspace](./screenshots/workspace-light.png) | ![Providers & Keys](./screenshots/workspace-providers.png) |
+|                    Overview                    |                      Providers & Keys                      |
+| :--------------------------------------------: | :--------------------------------------------------------: |
+| ![Overview](./screenshots/workspace-light.png) | ![Providers & Keys](./screenshots/workspace-providers.png) |
 
-|                    Client Projects                     |                     Usage & Logs                      |
-| :----------------------------------------------------: | :---------------------------------------------------: |
-| ![Client Projects](./screenshots/workspace-client.png) | ![Usage & Logs](./screenshots/workspace-activity.png) |
+|                    Client Profiles                     |                     API Gateway                     |
+| :----------------------------------------------------: | :-------------------------------------------------: |
+| ![Client Profiles](./screenshots/workspace-client.png) | ![API Gateway](./screenshots/workspace-gateway.png) |
 
-|                     Settings                      |                      Running Instances                      |
-| :-----------------------------------------------: | :---------------------------------------------------------: |
-| ![Settings](./screenshots/workspace-settings.png) | ![Running Instances](./screenshots/workspace-instances.png) |
+|                     Usage Statistics                      |                     Settings                      |
+| :-------------------------------------------------------: | :-----------------------------------------------: |
+| ![Usage Statistics](./screenshots/workspace-activity.png) | ![Settings](./screenshots/workspace-settings.png) |
 
-**Key quota** — every key asks for its own remaining quota and 5-hour / weekly / monthly usage.
+---
 
-![Key quota](./screenshots/workspace-key-quota.png)
+## Supported Clients & Integrations
 
-## Features
+| Client / Tool                 | Integration Mode                          | Capabilities                                                                                                                                              |
+| ----------------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Claude Code**               | `cc-use claude` launcher + local daemon   | Decoupled profiles, 4-tier model slots (`Opus / Sonnet / Haiku / Fable`), hot-switching, session management, optional 3-line HUD, Auto mode env injection |
+| **Grok Build**                | `cc-use grok` launcher + local daemon     | Isolated profiles & instances, manages `~/.grok/config.toml` with `CC_USE_GROK_TOKEN`, minimal response `model` fallback                                  |
+| **Codex Desktop**             | One-click `~/.codex/config.toml` takeover | Preserves `auth.json` and official login, syncs provider model catalog, route-only switching, optional Responses rectification, official restore          |
+| **Claude Desktop**            | One-click Claude 3P profile takeover      | Routes through `/claude-desktop`, supports custom display names & catalogs, read-only config preview, route switching, official restore                   |
+| **Generic Clients / DSH**     | Local multi-protocol API gateway          | Auto-routes OpenAI / Anthropic / Gemini by path, one-click sync to `~/.dsh/profiles/*/cordis.patch.yml`                                                   |
+| **Antigravity Desktop / CLI** | Read-only local DB indexing (no takeover) | Watches local session DBs via macOS FSEvents to index tokens (thinking/response split), TTFT, generation duration, failures, and retries                  |
 
-- **Provider & Key Management** - Manage providers and API keys on the unified Keys page; each key can target Claude Code, Grok Build, Codex Desktop, and Claude Desktop, with priority ordering, balance/usage queries, and model mapping
-- **Separate CLI Workspaces** - Claude Code and Grok Build each have their own launchpad in the sidebar; project directories can be reused, while provider, key, pre-launch command, and runtime instances stay isolated per client
-- **Custom Project Groups** - Create or reuse named groups when editing a project; legacy projects fall back to Ungrouped instead of being forced into filesystem parent-directory groups
-- **CLI Launch** - Click a project to launch a terminal; the wrapper injects a session token, instance metadata, and the local daemon URL while keeping the real key out of the terminal environment
-- **Command & Optional Status Line** - `cc-use claude` and `cc-use grok` show an arrow-key route picker with the GUI default preselected; users may opt into a three-line color Claude Code HUD for managed sessions
-- **Codex Desktop Config Takeover** - Preserves `auth.json` and official login while loading the selected route's real model catalog; DeepSeek exposes Flash / Pro and their reasoning levels, while key-level model mapping only renames the upstream model and never converts the Responses protocol
-- **Claude Desktop Config Takeover** - Writes a Claude 3P profile and configLibrary entries pointing to `http://127.0.0.1:<port>/claude-desktop`, with config preview, official restore, and model-list takeover
-- **Gateway Outlets** - Create multiple outlets on the Gateway page; each binds exactly one key and exposes a fixed address and local key. Requests are forwarded unchanged, with no protocol conversion, by the always-on daemon
-- **Local Daemon Service** - A standalone `cc-use-daemon` process acts as the local gateway, routing by session token to the current provider/key and enabling usage tracking and hot-switching
-- **Instance Management** - Each launchpad's Instances tab only shows managed instances from that client and only allows hot-switching to compatible keys
-- **Token Tracking** - Logs token usage, including both cache buckets, plus failure details; Chinese uses ten-thousand/hundred-million units, English uses `K / M / B`, and tooltips show exact counts
-- **Statistics** - Dashboard shows today's tokens, requests, failures, and a daily heatmap; Statistics provides custom date queries, token composition, trends, failures, output speed, time to first token, and total request time
-- **Menu-Bar Only** - No Dock icon; closing the window always hides it, and it can be reopened from the top menu bar or Finder/Spotlight. The tray menu supports service control and quick-launching recent projects
-- **Auto mode compatibility (off by default)** - By default cc-use leaves Claude Code requests untouched. When enabled per key, launches inject `CLAUDE_CODE_AUTO_MODE_SERVER=0` and `CLAUDE_CODE_AUTO_MODE_MODEL` so the latest Claude Code uses its local classifier with a model the provider serves; restart the session after changes. See [v3.15.0 auto mode](./docs/v3.15.0/auto-mode.md).
-- **Auto Update** - In-app update detection and download with progress display (signature verification via `tauri-plugin-updater`)
-- **Claude Code Config Management** - Global and per-key startup variables merge at launch. Key-level model controls live with client models; other variables are edited in JSON on demand
-- **Internationalization** - Chinese and English UI
-- **Dark Mode** - Light/dark theme switching
+---
 
-## Installation
+## Core Features
 
-Download the macOS installer from [Releases](https://github.com/mipawn/cc-use/releases):
+### 1. Providers, Keys & Unified Model Catalog
 
-| Platform | Format |
-| -------- | ------ |
-| macOS    | `.dmg` |
+- **Presets & custom providers**: Built-in presets for `DeepSeek`, `New API`, `OpenCode Go`, `Command Code`, and `Custom`, with drag-to-reorder providers, custom request headers, and per-provider proxy settings.
+- **Per-key quota & account balance**: One-click "Refresh all quotas", built-in schemes (`DeepSeek`, `New API` account/key, `OpenCode Go`, `Command Code`), custom query scripts, and unsaved draft testing. Handles compressed responses, detects WAF blocks, and on macOS opens a temporary WebKit verification session for WAF-protected sites such as AnyRouter.
+- **Model catalog & `models.dev` enrichment**: Import from `/v1/models` with non-chat filtering, raw response inspection, and per-field parsing diagnostics. Live `models.dev` index plus a bundled offline snapshot auto-fill context windows, max output tokens, image support, and reasoning levels, with one-click metadata completion and a standalone model editor.
 
-## Usage
+### 2. Decoupled Client Profiles & Control
 
-### 1. Add Providers and Keys
+- **Independent profiles & 1-click key rotation**: Create multiple profiles per client with independent model strategies, env vars, pre-launch commands, and connection overrides. Rotate to another active key on the same provider directly from any profile card without restarting or losing settings.
+- **Fast CLI launch (`cc-use`)**: Install `cc-use` to `/usr/local/bin/cc-use` from Settings, then run `cc-use claude` or `cc-use grok` in any project folder to pick a route with arrow keys (GUI default pre-selected). Instance inspection and hot-switching happen in the GUI.
+- **Desktop takeover & optional Status Line HUD**: Preview generated configs, switch routes without touching files when unchanged, and restore official configs at any time. Claude Code users can opt into a 3-line color status line HUD (instance/provider/key, model/Git branch/context/per-request cache hit rate, and last request `tok/s` + TTFT).
 
-Go to the Provider Keys page:
+### 3. Multi-Protocol API Gateway & Compatibility
 
-1. Click "Add Provider" - fill in name, Base URL, choose an icon, optionally configure token and balance query
-2. Click "Add Key" under a provider - enter the key value and select target clients (Claude Code / Grok Build / Codex Desktop / Claude Desktop)
-3. Configure usage queries and model configuration as needed. Launchpads start collapsed and separate client models from gateway forwarding. Choose provider models or a specified list, then add or select models in the manager. Only Claude Code offers other startup settings and a launch preview.
+- **Path-based protocol routing**: A single gateway automatically handles OpenAI (`/v1/responses`, `/v1/chat/completions`), Anthropic (`/v1/messages`), and Google Gemini (`/v1beta/...`, `/v1alpha/...`). Defaults to `auto` auth (follows client protocol) or explicit `Bearer`, `x-api-key`, `x-goog-api-key`, or `none`.
+- **Pass-through by default, strict whitelist optional**: Inference requests pass through to upstream by default, with an optional strict provider-catalog whitelist (`403` on unlisted models). `/v1/models` and `/v1beta/models` follow the bound provider's saved catalog.
+- **One-click DSH sync**: Splits enabled gateway routes by protocol and writes them into `~/.dsh/profiles/*/cordis.patch.yml` (preserving existing user config), storing local gateway tokens in `~/.dsh/.credentials.yaml` with `0600` permissions.
+- **Upstream compatibility helpers**: Optional per-provider Codex Responses cross-resource history rectification, OpenCode Go dynamic session header bridging (`x-session-id` → `x-opencode-session`), and opt-in LAN access (management endpoints `/_management/*` stay loopback-only).
 
-### 2. Use Claude Code / Grok Build
+### 4. Observability & Desktop Experience
 
-Open either the Claude Code or Grok Build page from the sidebar:
+- **Unified usage ledger**: Filter by date range, outcome, population, and source (`All / Proxy Gateway / Antigravity Desktop / Antigravity CLI`). Tracks total tokens, cache hit rate, upstream request vs. response model, TTFT, output speed (`tok/s`), and daily trends (keeping incompatible proxy vs. Antigravity duration metrics separate).
+- **Live Console**: Terminal-style stream for requests, errors, and runtime logs with 3-day rolling JSONL persistence, optional desensitized detail inspection, and direct request-ID jump from usage records.
+- **Menu-bar resident macOS UX**: Runs as a menu-bar-only app (`LSUIElement`) with today's token badge, live CLI instance counts, and quick Desktop route switching in the tray menu; includes global `⌘K` command palette, light/dark/system deep-ocean-blue theme, EN/ZH localization, LaunchAgent auto-launch, signed in-app auto-updates, and sanitized export/import.
 
-1. Create a project from the Projects tab and select a custom group, project folder, and the current client's provider and key
-2. Click the project launch button to open a terminal and create a managed instance
-3. Use the current launchpad's Instances tab to inspect runtime state or switch to a compatible key; instances from the other CLI are not mixed in
-4. In Claude Code, open “Client settings” in the upper right to edit “Launch defaults” or configure the optional status line
+---
 
-Claude Code launches with `ANTHROPIC_BASE_URL`; Grok Build maintains a `cc-use` custom model in `~/.grok/config.toml`, injects its session token through `CC_USE_GROK_TOKEN`, and runs as the foreground TUI. Both connect only to the local daemon, while the real key stays inside it. See the [Grok Build integration guide](./guides/GROK_BUILD_EN.md) for configuration and troubleshooting.
+## Installation & Quick Start
 
-### 3. Take Over Codex Desktop
+1. **Install**: Download the macOS `.dmg` installer (Apple Silicon / Intel) from [Releases](https://github.com/mipawn/cc-use/releases).
+2. **Add providers & keys**: Open **Providers** in the top navigation, choose a preset or add a custom provider and API key, import or edit its model catalog, and enable quota queries as needed.
+3. **Connect your clients**:
+   - **Terminal CLIs (Claude Code / Grok Build)**: Install the `cc-use` CLI from **Settings**, configure a default profile under **Clients**, then run `cc-use claude` or `cc-use grok` inside your project directory.
+   - **Desktop apps (Codex Desktop / Claude Desktop)**: Select or create a profile under the client tab, click connect/takeover, and fully reopen the target desktop app.
+   - **Other tools / DSH**: Create an outlet under **Clients → API Gateway**, copy its address and local key, or click **Sync to DSH**.
+4. **Monitor usage**: Check **Overview** for today's metrics and the 52-week heatmap, and **Usage & logs** for detailed attribution, latency/speed metrics, and live console diagnostics.
 
-Go to the Codex Desktop page:
-
-1. Select a key that supports Codex Desktop
-2. Apply takeover; CC Use reads that key's Codex model list, writes `~/.codex/config.toml` plus a local model catalog, and backs up the original config
-3. Restart Codex Desktop after first takeover or official restore
-
-Takeover does not rewrite `auth.json`, so official ChatGPT login and plugin capability are preserved. Choose provider, appended, or custom catalogs. Failed discovery can use an explicitly identified cache from the same route; use real model IDs for a custom list. Flash exposes `low / high / xhigh`; Pro exposes `high / xhigh`. The optional Codex model mapping only renames the model sent upstream. Fully quit and reopen Codex Desktop whenever the catalog or default model changes.
-
-### 4. Take Over Claude Desktop
-
-Go to the Claude Desktop page:
-
-1. Select a key that supports Claude Desktop
-2. Apply takeover; CC Use writes the Claude 3P profile, `_meta.json`, and the related config files
-3. Preview the generated config or restore official config at any time
-
-Model configuration has separate client-model and upstream-alias sections for each launchpad. Claude Desktop supports explicit catalog modes, real model IDs, and display names served through the local `/v1/models` endpoint. Upstream aliases only rename forwarded models. Reapply takeover and reopen the client after saving.
-
-### 5. Daemon Service
-
-The local daemon service is launched with the app and stays resident — terminals always go through it:
-
-- Requests use session tokens instead of real API keys
-- Token usage is logged for real inference requests, with failures retained for diagnostics
-- Hot-switch keys: Claude Code / Grok Build switch running instances from the Instances tab; Codex Desktop / Claude Desktop update daemon routing through stable config-takeover tokens
-
-Check service status and port on the Settings page; click "Restart Service" if anything goes wrong.
-
-### 6. Optional Claude Code Status Line
-
-Open “Client settings” on the Claude Code page, then “Status Line”, to enable the optional colored status line. It shows
-the CC Use instance, provider, and key on the first line, then model, Git branch, context
-usage and cache hit rate on the second. Managed sessions show their last request speed (`tok/s`) and time to first token (TTFT) on a third line. An ordinary Claude Code session keeps the general information and labels the
-CC Use route as unmanaged.
-
-This is not enabled by default and does not require the global `cc-use` command. If claude-hud or
-another third-party `statusLine` already exists, cc-use asks whether to keep it or back it up and
-replace it. Restore puts the previous configuration back. Claude Code refreshes the change on the
-next interaction.
-
-`Cache 85.0%` is the latest API request's cache hit rate: cache read tokens ÷ (regular input + cache read + cache creation tokens), excluding output tokens.
-It updates with Claude Code's status line rather than showing a session aggregate. Before the first response, after context compaction, or when cache data is unavailable, it shows `Cache —`; valid input with no cache hits shows `Cache 0.0%`.
-An enabled status line picks up the new display on the next interaction after upgrading. If the app path changes, click “Update path” under “Client settings → Status Line”.
-See the [v3.13.0 feature documentation](https://github.com/mipawn/cc-use-docs/blob/main/v3.13.0/statusline-cache-rate.md) for the design and verification record.
-
-### 7. Workspace and usage
-
-Workspace shows today’s tokens, requests, failures, and yearly activity. Open “Usage & logs” from the sidebar to switch between historical usage statistics and the live console’s requests, problems, and runtime logs. See the [workspace UI guide](./guides/UI_WORKSPACE.md).
-
-Request history and details show output speed (t/s), time to first token, and total time separately. Provider/key usage details include a “Response Speed” trend view. After updating, restart the local service in Settings to measure new requests; historical or unmeasurable values show `—`. See [request performance](./guides/REQUEST_PERFORMANCE.md) for metric definitions.
+---
 
 ## How It Works
 
-On startup, the app spawns a standalone `cc-use-daemon` process as the local gateway. Each client reaches the same daemon through a different integration form:
+On startup, CC Use spawns the standalone `cc-use-daemon` process as the local gateway. Clients connect through their native entry points:
 
+```text
+Claude Code (cc-use claude)  ──▶ http://127.0.0.1:12345 (session token) ──┐
+Grok Build  (cc-use grok)    ──▶ http://127.0.0.1:12345/v1               ──┼─▶ Upstream Provider API
+Codex Desktop config.toml    ──▶ http://127.0.0.1:12345/v1               ──┤   (auth header per provider)
+Claude Desktop 3P Profile    ──▶ http://127.0.0.1:12345/claude-desktop   ──┤
+Generic Clients / DSH        ──▶ http://127.0.0.1:12345 (/v1 | /v1beta)  ──┘
+
+Antigravity Desktop / CLI    ──▶ local conversations/*.db (FSEvents R/O)  ──▶ Merged into CC Use ledger
 ```
-Claude Code wrapper → localhost:12345 (daemon) → actual API provider
-Grok Build wrapper → localhost:12345/v1 (daemon) → actual API provider
-Codex Desktop config.toml → localhost:12345/v1 (daemon) → actual API provider
-Claude Desktop 3P gateway → localhost:12345/claude-desktop (daemon) → actual API provider
-```
 
-The daemon handles:
+**Architectural boundaries**:
 
-- Routing to the right provider/key via session token, so real API keys never reach client config or terminal environment
-- Logs inference token usage and failure details
-- Hot-switching keys
-- Tracks the lifecycle of every managed instance via wrapper heartbeat and stop reporting
-- Adds the correct upstream auth header by provider type and forwards the client's native request shape
-- Preserves the original `User-Agent` for regular HTTP requests; WebSocket upgrade handshakes are rebuilt with the required headers
-- Adds the request model to Grok Build Chat Completions responses and SSE chunks only when an OpenAI-compatible upstream omits the required `model` field
+- **No cross-protocol format translation**: Claude Code / Claude Desktop require Anthropic Messages-compatible upstreams; Grok Build / Codex Desktop require OpenAI-compatible upstreams; generic API gateways forward OpenAI, Anthropic, and Gemini requests natively by path.
+- **Credential isolation**: Terminal environments and client configuration files only hold session tokens or local gateway keys; real upstream credentials stay inside `cc-use-daemon` and the local SQLite database.
+- **Loopback-first security**: The proxy listens on `127.0.0.1` by default. Even when LAN sharing is explicitly enabled, `/_management/*` remains strictly loopback-only and direct provider-credential routing from LAN is rejected.
 
-> The old request/response format conversion layer has been removed in 3.2.0. Upstream providers need to support the API shape emitted by the target client: Claude Code / Claude Desktop use Anthropic Messages style, while Grok Build / Codex Desktop use OpenAI-style APIs.
+---
 
 ## Building from Source & Testing
+
+Requirements: macOS, Node.js `>= 20`, `pnpm` (`10.x`), and Rust (`cargo`).
 
 ```bash
 # Install dependencies
 pnpm install
 
-# Development mode
+# Development mode (Vite + Tauri desktop app)
 pnpm dev
 
 # Production build
@@ -173,39 +138,38 @@ pnpm build
 # Development build (for testing)
 pnpm build:dev
 
-# Frontend tests (compat entrypoint)
+# Frontend & script tests
 pnpm test
 
-# Rust tests
-cargo test --workspace
+# Rust workspace tests
+pnpm test:rust
 
-# Type check
+# Type check / lint / format check
 pnpm typecheck
-
-# Lint
 pnpm lint
-
-# Format code
-pnpm format
+pnpm format:check
 ```
+
+---
 
 ## Tech Stack
 
-- **Framework**: Tauri 2.x + Vite
-- **Backend**: Rust (axum, rusqlite, tokio)
-- **Frontend**: React 18 + TypeScript
-- **UI**: Ant Design 6 + Tailwind CSS 4
-- **State**: Zustand
-- **Database**: SQLite (rusqlite)
-- **Daemon**: standalone `cc-use-daemon` process (Axum + Hyper)
-- **i18n**: i18next + sys-locale
+- **Desktop Shell**: Tauri 2.x + Vite 6
+- **Backend & Gateway**: Rust (Axum, Hyper, tokio, rusqlite) + standalone `cc-use-daemon` & `cc-use` CLI crates
+- **Frontend**: React 18 + TypeScript + Ant Design 6 + Tailwind CSS 4 + Zustand + Recharts
+- **Storage & Observability**: SQLite (`rusqlite`) + macOS FSEvents + rolling JSONL console logs
+- **i18n**: i18next + sys-locale (English / Chinese)
 
-## Supported Platforms
+---
 
-- macOS (Apple Silicon / Intel)
+## Related Docs
 
-> ⚠️ **Note**: Starting from 3.0, Windows builds are no longer published and Windows-specific code is no longer maintained. Windows users should stay on 2.3.x, which will not receive further updates.
+- [CHANGELOG](./CHANGELOG.md)
+- [Request Performance Metrics](./guides/REQUEST_PERFORMANCE.md)
+- [Grok Build Integration Guide](./guides/GROK_BUILD_EN.md)
+- [Migration from 1.x (Electron)](./guides/MIGRATION_EN.md)
+- [Migration from 0.x (cc-switch)](./guides/MIGRATION_FROM_CC_SWITCH_EN.md)
 
 ## License
 
-MIT
+[MIT](./LICENSE)
