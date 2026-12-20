@@ -336,6 +336,10 @@ export interface Api {
       clientProfileId?: string,
     ) => Promise<DesktopOperationResult>
     restore: (clientKind: DesktopClientKind) => Promise<DesktopOperationResult>
+    refreshCodexApp: () => Promise<import('@shared/types').CodexAppRefreshResult>
+    setCodexMode: (
+      mode: import('@shared/types').CodexAccessMode,
+    ) => Promise<DesktopOperationResult | null>
   }
   configTakeover: {
     readCodex: () => Promise<string>

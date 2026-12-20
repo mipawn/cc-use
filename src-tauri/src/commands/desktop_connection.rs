@@ -1,10 +1,11 @@
 //! Desktop control-plane facts and atomic file/session coordination.
 //! No state here claims that an external client has reloaded its configuration.
-use super::{claude_desktop_config, codex_config};
+use super::{claude_desktop_config, codex_app_refresh, codex_config};
 use crate::db::Database;
 use crate::models::{ApiKey, Provider, ProxySession};
 use crate::shared_runtime::session_token::{
-    new_session_token, CODEX_SESSION_TOKEN_SETTING_KEY, SESSION_TOKEN_PREFIX,
+    new_session_token, CODEX_SESSION_TOKEN_SETTING_KEY, CODEX_TAKEOVER_MODE_SETTING_KEY,
+    SESSION_TOKEN_PREFIX,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -106,6 +107,29 @@ pub struct DesktopSyncFailure {
     pub occurred_at: String,
     pub message: String,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodexAccessMode {
+    Coexist,
+    Takeover,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodexAppRefreshStatus {
+    Refreshed,
+    AppNotRunning,
+    NeedReopen,
+    Skipped,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexAppRefreshResult {
+    pub status: CodexAppRefreshStatus,
+    pub restarted_pids: Vec<i32>,
+    pub new_pids: Vec<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopConnectionState {
@@ -115,6 +139,12 @@ pub struct DesktopConnectionState {
     pub last_config_change: Option<DesktopConfigChange>,
     pub sync_failure: Option<DesktopSyncFailure>,
     pub warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_mode: Option<CodexAccessMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_history_kept: Option<bool>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -126,6 +156,8 @@ pub struct DesktopOperationResult {
     pub config_changed: bool,
     pub model_count: Option<usize>,
     pub next_action: DesktopNextAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_status: Option<CodexAppRefreshStatus>,
     pub updated_at: String,
     pub warning: Option<String>,
     pub state: DesktopConnectionState,
@@ -216,6 +248,9 @@ pub(crate) struct ConfigFacts {
     pub status: DesktopConnectionStatus,
     // Private control-plane data: never serialize this struct or include it in an error.
     pub token: Option<String>,
+    pub codex_mode: Option<CodexAccessMode>,
+    pub external_provider: Option<String>,
+    pub legacy_history_kept: bool,
 }
 pub(crate) trait DesktopConfigFiles {
     fn files(&self) -> Vec<PathBuf>;
@@ -267,6 +302,18 @@ fn read_state_inner(
 ) -> Result<DesktopConnectionState, String> {
     let facts = config.inspect()?;
     let record = read_record(db, client)?;
+    let codex_mode = match (client, facts.codex_mode) {
+        (DesktopClientKind::Codex, None) => match db
+            .settings_get_value(CODEX_TAKEOVER_MODE_SETTING_KEY)
+            .ok()
+            .flatten()
+            .as_deref()
+        {
+            Some("takeover") => Some(CodexAccessMode::Takeover),
+            _ => Some(CodexAccessMode::Coexist),
+        },
+        (_, mode) => mode,
+    };
     let mut state = DesktopConnectionState {
         client_kind: client,
         status: facts.status,
@@ -274,13 +321,27 @@ fn read_state_inner(
         last_config_change: record.last_config_change,
         sync_failure: record.sync_failure,
         warning: None,
+        codex_mode,
+        external_provider: facts.external_provider,
+        legacy_history_kept: facts.legacy_history_kept.then_some(true),
     };
     if facts.status == DesktopConnectionStatus::Unknown {
         state.warning = Some("Desktop configuration is incomplete or a different profile is selected. Reapply a route or restore official configuration.".into());
     }
     if facts.status == DesktopConnectionStatus::TakenOver {
-        let session = facts
-            .token
+        // In Codex coexist mode, `config.toml` only stores `openai_base_url` and no
+        // bearer token, so recover the active desktop session token from settings.
+        let token_candidate = if facts.token.is_some() {
+            facts.token
+        } else if client == DesktopClientKind::Codex
+            && facts.codex_mode == Some(CodexAccessMode::Coexist)
+        {
+            db.settings_get_value(client.session_key())
+                .map_err(|_| "Cannot read the configured desktop route. Refresh and retry.".to_string())?
+        } else {
+            None
+        };
+        let session = token_candidate
             .as_deref()
             .filter(|token| token.starts_with(SESSION_TOKEN_PREFIX))
             .map(|token| db.proxy_session_get(token))
@@ -337,6 +398,9 @@ pub(crate) fn read_state(
                 last_config_change: record.last_config_change,
                 sync_failure: record.sync_failure,
                 warning: Some(warning),
+                codex_mode: None,
+                external_provider: None,
+                legacy_history_kept: None,
             }
         }
     }
@@ -609,6 +673,7 @@ fn execute_change(
             } else {
                 DesktopNextAction::None
             },
+            refresh_status: None,
             updated_at: chrono::Utc::now().to_rfc3339(),
             warning: Some(warning),
             state,
@@ -644,6 +709,7 @@ fn execute_change(
         } else {
             DesktopNextAction::None
         },
+        refresh_status: None,
         updated_at: chrono::Utc::now().to_rfc3339(),
         warning,
         state,
@@ -689,6 +755,32 @@ pub(crate) fn desktop_connection_state_inner(
         }
     }
 }
+async fn maybe_refresh_codex_after_change(
+    client_kind: DesktopClientKind,
+    result: Result<DesktopOperationResult, String>,
+) -> Result<DesktopOperationResult, String> {
+    if client_kind != DesktopClientKind::Codex {
+        return result;
+    }
+    let Ok(mut op) = result else {
+        return result;
+    };
+    if !op.config_changed || op.completion != DesktopCompletion::Complete {
+        return Ok(op);
+    }
+    let refresh = codex_app_refresh::refresh_codex_app_server().await;
+    op.next_action = match refresh.status {
+        CodexAppRefreshStatus::Refreshed | CodexAppRefreshStatus::AppNotRunning => {
+            DesktopNextAction::None
+        }
+        CodexAppRefreshStatus::NeedReopen | CodexAppRefreshStatus::Skipped => {
+            DesktopNextAction::ReopenClient
+        }
+    };
+    op.refresh_status = Some(refresh.status);
+    Ok(op)
+}
+
 #[tauri::command]
 pub async fn desktop_connection_apply(
     client_kind: DesktopClientKind,
@@ -717,13 +809,14 @@ pub async fn desktop_connection_apply(
             )
         }
     };
+    let result = maybe_refresh_codex_after_change(client_kind, result).await;
     // All mutex guards have been released by the operation. Rebuild from the
     // actual files even after partial failure rather than optimistic UI state.
     crate::tray::refresh_tray_menu(&app);
     result
 }
 #[tauri::command]
-pub fn desktop_connection_restore(
+pub async fn desktop_connection_restore(
     client_kind: DesktopClientKind,
     db: State<'_, Arc<Mutex<Database>>>,
     app: tauri::AppHandle,
@@ -734,8 +827,73 @@ pub fn desktop_connection_restore(
             claude_desktop_config::claude_desktop_config_restore_typed(db.inner())
         }
     };
+    let result = maybe_refresh_codex_after_change(client_kind, result).await;
     crate::tray::refresh_tray_menu(&app);
     result
+}
+
+#[tauri::command]
+pub async fn codex_app_refresh() -> Result<CodexAppRefreshResult, String> {
+    Ok(codex_app_refresh::refresh_codex_app_server().await)
+}
+
+#[tauri::command]
+pub async fn codex_set_access_mode(
+    mode: CodexAccessMode,
+    db: State<'_, Arc<Mutex<Database>>>,
+    app: tauri::AppHandle,
+) -> Result<Option<DesktopOperationResult>, String> {
+    let mode_value = match mode {
+        CodexAccessMode::Coexist => "coexist",
+        CodexAccessMode::Takeover => "takeover",
+    };
+    let (previous_mode, current_route) = {
+        let db = db
+            .lock()
+            .map_err(|_| "Desktop database is unavailable.".to_string())?;
+        let previous = db
+            .settings_get_value(CODEX_TAKEOVER_MODE_SETTING_KEY)
+            .map_err(|_| "Cannot read Codex access mode.".to_string())?;
+        let state = desktop_connection_state_inner(&db, DesktopClientKind::Codex)?;
+        let route = if state.status == DesktopConnectionStatus::TakenOver {
+            let Some(route) = state.route else {
+                return Err(
+                    "Codex is connected, but its active route could not be resolved.".to_string(),
+                );
+            };
+            Some(route)
+        } else {
+            None
+        };
+        db.settings_set_value(CODEX_TAKEOVER_MODE_SETTING_KEY, mode_value)
+            .map_err(|_| "Cannot save Codex access mode.".to_string())?;
+        (previous, route)
+    };
+    let Some(route) = current_route else {
+        return Ok(None);
+    };
+    let result = codex_config::codex_config_apply_with_profile_inner(
+        db.inner(),
+        route.provider_id,
+        route.api_key_id,
+        route.profile_id,
+    )
+    .await;
+    if result.is_err() {
+        if let Ok(db) = db.lock() {
+            match previous_mode {
+                Some(prev) => {
+                    let _ = db.settings_set_value(CODEX_TAKEOVER_MODE_SETTING_KEY, &prev);
+                }
+                None => {
+                    let _ = db.settings_delete_value(CODEX_TAKEOVER_MODE_SETTING_KEY);
+                }
+            }
+        }
+    }
+    let result = maybe_refresh_codex_after_change(DesktopClientKind::Codex, result).await;
+    crate::tray::refresh_tray_menu(&app);
+    result.map(Some)
 }
 
 #[cfg(test)]

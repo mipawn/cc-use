@@ -8,6 +8,16 @@ export type ClientKind = 'claude_code' | 'grok' | 'codex' | 'claude_desktop'
 export type DesktopClientKind = Extract<ClientKind, 'codex' | 'claude_desktop'>
 export type DesktopChangeSource = 'user' | 'key_edit' | 'startup'
 
+export type CodexAccessMode = 'coexist' | 'takeover'
+export type CodexAppRefreshStatus = 'refreshed' | 'app_not_running' | 'need_reopen' | 'skipped'
+
+export interface CodexAppRefreshResult {
+  status: CodexAppRefreshStatus
+  restartedPids: number[]
+  newPids: number[]
+  message?: string | null
+}
+
 /** Configuration facts, never a claim that a desktop client has reloaded them. */
 export interface DesktopConnectionState {
   clientKind: DesktopClientKind
@@ -21,6 +31,9 @@ export interface DesktopConnectionState {
   } | null
   syncFailure: { source: DesktopChangeSource; occurredAt: string; message: string } | null
   warning: string | null
+  codexMode?: CodexAccessMode
+  externalProvider?: string | null
+  legacyHistoryKept?: boolean | null
 }
 
 export interface DesktopOperationResult {
@@ -31,6 +44,7 @@ export interface DesktopOperationResult {
   configChanged: boolean
   modelCount: number | null
   nextAction: 'reopen_client' | 'none'
+  refreshStatus?: CodexAppRefreshStatus
   updatedAt: string
   warning: string | null
   state: DesktopConnectionState

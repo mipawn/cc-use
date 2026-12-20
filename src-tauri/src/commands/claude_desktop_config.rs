@@ -605,6 +605,9 @@ impl DesktopConfigFiles for ClaudeDesktopConfigManager {
             return Ok(ConfigFacts {
                 status: DesktopConnectionStatus::NotFound,
                 token: None,
+                codex_mode: None,
+                external_provider: None,
+                legacy_history_kept: false,
             });
         }
         let applied = values[3]
@@ -631,6 +634,9 @@ impl DesktopConfigFiles for ClaudeDesktopConfigManager {
                     DesktopConnectionStatus::Unknown
                 },
                 token,
+                codex_mode: None,
+                external_provider: None,
+                legacy_history_kept: false,
             });
         }
         // A leftover owned profile is not proof that Desktop uses it.
@@ -651,6 +657,9 @@ impl DesktopConfigFiles for ClaudeDesktopConfigManager {
                 DesktopConnectionStatus::Official
             },
             token: None,
+            codex_mode: None,
+            external_provider: None,
+            legacy_history_kept: false,
         })
     }
 }

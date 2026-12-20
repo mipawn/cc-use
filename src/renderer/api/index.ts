@@ -208,6 +208,8 @@ function buildApi(): Api {
           ...(clientProfileId ? { clientProfileId } : {}),
         }),
       restore: (clientKind) => invoke('desktop_connection_restore', { clientKind }),
+      refreshCodexApp: () => invoke('codex_app_refresh'),
+      setCodexMode: (mode) => invoke('codex_set_access_mode', { mode }),
     },
     configTakeover: {
       readCodex: () => invoke('codex_config_read'),

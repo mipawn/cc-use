@@ -1,5 +1,9 @@
 pub const SESSION_TOKEN_PREFIX: &str = "session-";
 pub const CODEX_SESSION_TOKEN_SETTING_KEY: &str = "codex_session_token";
+/// `"coexist"` (default, official + custom side-by-side via `openai_base_url`) or `"takeover"`.
+pub const CODEX_TAKEOVER_MODE_SETTING_KEY: &str = "codex_takeover_mode";
+/// JSON array of client-visible custom model slugs currently routed to cc-use in coexist mode.
+pub const CODEX_COEXIST_MODELS_SETTING_KEY: &str = "codex_coexist_models";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InboundAuthStyle {

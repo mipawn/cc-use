@@ -178,6 +178,8 @@ pub fn run() {
             commands::desktop_connection::desktop_connection_state,
             commands::desktop_connection::desktop_connection_apply,
             commands::desktop_connection::desktop_connection_restore,
+            commands::desktop_connection::codex_app_refresh,
+            commands::desktop_connection::codex_set_access_mode,
             // Codex config commands
             commands::codex_config::codex_config_read,
             commands::codex_config::codex_config_is_taken_over,

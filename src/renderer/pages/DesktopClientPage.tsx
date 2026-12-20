@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, App, Button, Empty, Skeleton, Space, Tag, Typography } from 'antd'
-import { PlusOutlined, ReloadOutlined } from '@ant-design/icons'
+import { Alert, App, Button, Empty, Segmented, Skeleton, Space, Tag, Typography } from 'antd'
+import { PlusOutlined, ReloadOutlined, SyncOutlined } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
 import type {
   ClientProfile,
+  CodexAccessMode,
   DesktopClientKind,
   DesktopConnectionState,
   DesktopOperationResult,
@@ -46,6 +47,8 @@ export default function DesktopClientPage({ clientKind }: DesktopClientPageProps
   const [failed, setFailed] = useState(false)
   const [busyProfileId, setBusyProfileId] = useState<string | null>(null)
   const [restoring, setRestoring] = useState(false)
+  const [refreshingCodex, setRefreshingCodex] = useState(false)
+  const [switchingMode, setSwitchingMode] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editingProfile, setEditingProfile] = useState<ClientProfile | null>(null)
 
@@ -110,6 +113,14 @@ export default function DesktopClientPage({ clientKind }: DesktopClientPageProps
       message.warning(t('desktopAccess.partial'))
       return
     }
+    if (next.refreshStatus === 'refreshed') {
+      message.success(t('desktopAccess.configSavedRefreshed'))
+      return
+    }
+    if (next.refreshStatus === 'need_reopen') {
+      message.warning(t('desktopAccess.configSavedNeedReopen'))
+      return
+    }
     message.success(
       t(
         next.configChanged
@@ -119,6 +130,53 @@ export default function DesktopClientPage({ clientKind }: DesktopClientPageProps
             : 'desktopAccess.unchanged',
       ),
     )
+  }
+
+  const handleRefreshCodexApp = async () => {
+    if (operation.current || refreshingCodex || !mounted.current) return
+    setRefreshingCodex(true)
+    try {
+      const refresh = await getApi().desktopConnection.refreshCodexApp()
+      if (!mounted.current) return
+      if (refresh.status === 'refreshed') {
+        message.success(t('desktopAccess.codexRefreshed'))
+      } else if (refresh.status === 'app_not_running') {
+        message.info(t('desktopAccess.codexNotRunning'))
+      } else {
+        message.warning(t('desktopAccess.codexNeedReopen'))
+      }
+    } catch {
+      if (mounted.current) message.error(t('desktopAccess.codexNeedReopen'))
+    } finally {
+      if (mounted.current) setRefreshingCodex(false)
+    }
+  }
+
+  const handleChangeCodexMode = async (mode: CodexAccessMode) => {
+    if (operation.current || switchingMode || !mounted.current) return
+    if ((state?.codexMode ?? 'coexist') === mode) return
+    operation.current = true
+    setSwitchingMode(true)
+    ++revision.current
+    try {
+      const next = await getApi().desktopConnection.setCodexMode(mode)
+      if (!mounted.current) return
+      if (next) {
+        applyResult(next)
+      } else if (state) {
+        setState((current) => (current ? { ...current, codexMode: mode } : current))
+      } else {
+        await load()
+      }
+    } catch (error) {
+      if (mounted.current) {
+        message.error(error instanceof Error ? error.message : t('desktopAccess.operationFailed'))
+      }
+      await load()
+    } finally {
+      operation.current = false
+      if (mounted.current) setSwitchingMode(false)
+    }
   }
 
   const handleApplyProfile = async (profile: ClientProfile) => {
@@ -222,11 +280,16 @@ export default function DesktopClientPage({ clientKind }: DesktopClientPageProps
     ? clientProfiles.find((item) => item.id === state.route?.profileId)
     : undefined
   const changed = state?.lastConfigChange
+  const codexMode: CodexAccessMode = state?.codexMode ?? 'coexist'
 
-  const canRestore = !loading && status !== 'official' && status !== 'not_found'
+  const canRestore =
+    !loading && !switchingMode && !busyProfileId && status !== 'official' && status !== 'not_found'
 
   return (
-    <div className={styles.page} aria-busy={loading || Boolean(busyProfileId) || restoring}>
+    <div
+      className={styles.page}
+      aria-busy={loading || Boolean(busyProfileId) || restoring || switchingMode}
+    >
       <PageHeader
         title={label}
         actions={
@@ -263,9 +326,24 @@ export default function DesktopClientPage({ clientKind }: DesktopClientPageProps
               >
                 {t(`desktopAccess.status.${status}`)}
               </Tag>
+              {clientKind === 'codex' && state?.externalProvider && (
+                <Tag color='blue'>
+                  {t('desktopAccess.codexExternalProvider', { provider: state.externalProvider })}
+                </Tag>
+              )}
             </Space>
           </div>
           <Space wrap>
+            {clientKind === 'codex' && (
+              <Button
+                icon={<SyncOutlined />}
+                loading={refreshingCodex}
+                disabled={loading || Boolean(busyProfileId) || restoring || switchingMode}
+                onClick={() => void handleRefreshCodexApp()}
+              >
+                {t('desktopAccess.refreshCodexModels')}
+              </Button>
+            )}
             <ConfigPreviewButton key={clientKind} clientKind={clientKind} />
             <Button
               danger
@@ -317,6 +395,34 @@ export default function DesktopClientPage({ clientKind }: DesktopClientPageProps
           </div>
         )}
 
+        {clientKind === 'codex' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <Space size={10} wrap align='center'>
+              <Text type='secondary'>{t('desktopAccess.codexModeLabel')}:</Text>
+              <Segmented<CodexAccessMode>
+                value={codexMode}
+                disabled={loading || Boolean(busyProfileId) || restoring || switchingMode}
+                options={[
+                  { value: 'coexist', label: t('desktopAccess.codexModeCoexist') },
+                  { value: 'takeover', label: t('desktopAccess.codexModeTakeover') },
+                ]}
+                onChange={(value) => void handleChangeCodexMode(value)}
+              />
+            </Space>
+            <Text type='secondary' style={{ fontSize: 12 }}>
+              {t(
+                codexMode === 'coexist'
+                  ? 'desktopAccess.codexModeCoexistHint'
+                  : 'desktopAccess.codexModeTakeoverHint',
+              )}
+            </Text>
+          </div>
+        )}
+
+        {clientKind === 'codex' && state?.legacyHistoryKept && (
+          <Alert type='info' showIcon title={t('desktopAccess.codexLegacyHistoryKept')} />
+        )}
+
         {failed && (
           <Alert
             type='error'
@@ -350,7 +456,7 @@ export default function DesktopClientPage({ clientKind }: DesktopClientPageProps
             description={state.syncFailure.message}
           />
         )}
-        {changed && (
+        {changed && !(result && result.nextAction === 'none') && (
           <div className={styles.noticeBox}>
             <Space size={8} wrap>
               <strong>{t('desktopAccess.lastConfigChange')}</strong>

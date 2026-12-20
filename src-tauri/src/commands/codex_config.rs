@@ -21,7 +21,6 @@
 //! model_provider = "cc-use"
 //! model = "gpt-5.5"
 //! model_reasoning_effort = "high"
-//! disable_response_storage = true
 //!
 //! [model_providers.cc-use]
 //! name = "CC Use"
@@ -38,7 +37,7 @@
 //! 接管请求；请求会按原始路径转发到当前 provider。
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -46,11 +45,14 @@ use toml_edit::DocumentMut;
 
 /// 接管会覆写的顶层键。恢复时逐个回填,而不是整份文件替换。
 const OVERWRITTEN_TOP_LEVEL_KEYS: &[&str] = &[
+    "openai_base_url",
     "model_provider",
     "model",
     "model_reasoning_effort",
-    "disable_response_storage",
 ];
+
+const DEPRECATED_TOP_LEVEL_KEY: &str = "disable_response_storage";
+pub const CODEX_COEXIST_BACKEND_PATH: &str = "/backend-api/codex";
 
 const CC_USE_PROVIDER_KEY: &str = "cc-use";
 /// 默认钉死的 Codex 模型(Codex Desktop 当前主力模型)。
@@ -60,6 +62,174 @@ const DEEPSEEK_CODEX_MODEL: &str = "deepseek-v4-flash";
 const DEEPSEEK_CODEX_CATALOG: &str = include_str!("../../resources/deepseek-codex-models.json");
 #[cfg(test)]
 const DEEPSEEK_FALLBACK_MODEL_IDS: [&str; 2] = ["deepseek-v4-flash", "deepseek-v4-pro"];
+
+fn find_deepseek_catalog_template(model_id: &str) -> Option<serde_json::Value> {
+    let model_name = model_id.rsplit('/').next().unwrap_or(model_id);
+    if !matches!(
+        model_name.to_ascii_lowercase().as_str(),
+        "deepseek-v4-flash" | "deepseek-v4-pro"
+    ) {
+        return None;
+    }
+    let catalog: serde_json::Value = serde_json::from_str(DEEPSEEK_CODEX_CATALOG).ok()?;
+    catalog["models"]
+        .as_array()?
+        .iter()
+        .find(|entry| {
+            entry["slug"]
+                .as_str()
+                .is_some_and(|slug| slug.eq_ignore_ascii_case(model_name))
+        })
+        .cloned()
+}
+
+/// Read official built-in Codex models from local cache files (best-effort, never errors).
+pub(crate) fn read_official_codex_models(codex_dir: &Path) -> Vec<serde_json::Value> {
+    for filename in ["models_cache.json", "models_cache.codex_work_desktop.json"] {
+        let path = codex_dir.join(filename);
+        let Ok(raw) = fs::read_to_string(path) else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        if let Some(models) = parsed["models"].as_array() {
+            if !models.is_empty() {
+                return models.clone();
+            }
+        }
+    }
+    Vec::new()
+}
+
+/// Merge official Codex models with custom provider models so both appear in the
+/// Codex Desktop picker simultaneously. Custom slugs win on case-insensitive collision.
+pub(crate) fn build_coexist_codex_catalog(
+    official_models: Vec<serde_json::Value>,
+    custom_catalog_json: &str,
+) -> Result<String, String> {
+    let custom_catalog: serde_json::Value =
+        serde_json::from_str(custom_catalog_json).map_err(|error| error.to_string())?;
+    let custom_models = custom_catalog["models"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+
+    let custom_slugs: HashSet<String> = custom_models
+        .iter()
+        .filter_map(|entry| entry["slug"].as_str().map(|s| s.to_ascii_lowercase()))
+        .collect();
+
+    let mut merged: Vec<serde_json::Value> = official_models
+        .into_iter()
+        .filter(|entry| {
+            entry["slug"]
+                .as_str()
+                .is_none_or(|slug| !custom_slugs.contains(&slug.to_ascii_lowercase()))
+        })
+        .collect();
+
+    let max_official_priority = merged
+        .iter()
+        .filter(|entry| entry["visibility"].as_str() == Some("list"))
+        .filter_map(|entry| entry["priority"].as_i64())
+        .max()
+        .unwrap_or(10);
+
+    for (idx, mut model) in custom_models.into_iter().enumerate() {
+        model["visibility"] = serde_json::json!("list");
+        model["priority"] = serde_json::json!(max_official_priority + 1 + idx as i64);
+        merged.push(model);
+    }
+
+    serde_json::to_string_pretty(&serde_json::json!({ "models": merged }))
+        .map_err(|error| format!("生成 Codex 合并模型目录失败: {}", error))
+}
+
+fn catalog_contains_model(catalog_json: &str, model: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(catalog_json)
+        .ok()
+        .and_then(|value| value["models"].as_array().cloned())
+        .is_some_and(|models| {
+            models.iter().any(|entry| {
+                entry["slug"]
+                    .as_str()
+                    .is_some_and(|slug| slug.eq_ignore_ascii_case(model))
+            })
+        })
+}
+
+pub(crate) fn is_cc_use_coexist_base_url(raw: &str) -> bool {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return false;
+    };
+    if parsed.scheme() != "http"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return false;
+    }
+    let is_loopback_host = matches!(
+        parsed.host_str(),
+        Some("127.0.0.1") | Some("localhost") | Some("[::1]")
+    );
+    is_loopback_host && parsed.path() == CODEX_COEXIST_BACKEND_PATH && parsed.port().is_some()
+}
+
+/// Read-only check across `~/.codex/state_*.sqlite` for historical threads created
+/// under the `cc-use` provider. Never creates or mutates any Codex database.
+/// On lock/IO errors, conservatively returns `true` so `[model_providers.cc-use]`
+/// is not dropped while history might still depend on it.
+pub(crate) fn has_legacy_cc_use_threads(codex_dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(codex_dir) else {
+        return false;
+    };
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.starts_with("state_") || !name.ends_with(".sqlite") {
+            continue;
+        }
+        let conn = match rusqlite::Connection::open_with_flags(&path, flags) {
+            Ok(conn) => conn,
+            Err(err) => {
+                log::warn!(
+                    "codex history check could not open {} read-only (keeping cc-use table): {err}",
+                    path.display()
+                );
+                return true;
+            }
+        };
+        let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
+        match conn.query_row(
+            "SELECT 1 FROM threads WHERE model_provider = ?1 LIMIT 1",
+            [CC_USE_PROVIDER_KEY],
+            |_| Ok(true),
+        ) {
+            Ok(true) => return true,
+            Ok(false) | Err(rusqlite::Error::QueryReturnedNoRows) => continue,
+            Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
+                if msg.contains("no such table") =>
+            {
+                continue;
+            }
+            Err(err) => {
+                log::warn!(
+                    "codex history check failed on {} (keeping cc-use table): {err}",
+                    path.display()
+                );
+                return true;
+            }
+        }
+    }
+    false
+}
 
 #[cfg(test)]
 fn is_official_deepseek_base_url(base_url: &str) -> bool {
@@ -135,6 +305,14 @@ fn build_codex_model_catalog(provider_name: &str, model_ids: &[String]) -> Resul
         .iter()
         .enumerate()
         .map(|(priority, model_id)| {
+            if let Some(mut template) = find_deepseek_catalog_template(model_id) {
+                template["slug"] = serde_json::json!(model_id);
+                template["display_name"] = serde_json::json!(model_display_name(model_id));
+                template["description"] =
+                    serde_json::json!(format!("{} via {}", model_id, provider_name));
+                template["priority"] = serde_json::json!(priority);
+                return template;
+            }
             let is_deepseek = is_deepseek_reasoning_model(model_id);
             let context_window = if is_deepseek { 1_000_000 } else { 128_000 };
             let reasoning_levels = if is_deepseek_flash_model(model_id) {
@@ -542,6 +720,138 @@ impl CodexConfigManager {
         self.takeover_with_optional_catalog(session_token, proxy_port, model, Some(catalog))
     }
 
+    fn codex_dir(&self) -> Option<&Path> {
+        self.config_path.parent()
+    }
+
+    /// Apply coexist mode: keep Codex's built-in `openai` provider and ChatGPT
+    /// sign-in, route `openai_base_url` to cc-use's `/backend-api/codex` splitter,
+    /// and point `model_catalog_json` at the merged official + custom catalog.
+    pub fn apply_coexist(
+        &self,
+        proxy_port: u16,
+        default_model: Option<&str>,
+        merged_catalog: &str,
+    ) -> Result<PathBuf, CodexConfigError> {
+        let original_text = self.read_text()?;
+        let backup_path = {
+            let is_taken = self.is_taken_over_inner(&original_text)?;
+            if !is_taken && (self.config_path.exists() || self.auth_path.exists()) {
+                Some(self.backup()?)
+            } else {
+                None
+            }
+        };
+
+        if let Some(parent) = self.config_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+
+        let mut doc = if original_text.trim().is_empty() {
+            DocumentMut::new()
+        } else {
+            original_text
+                .parse::<DocumentMut>()
+                .map_err(|e| CodexConfigError::ParseError(format!("Invalid TOML: {}", e)))?
+        };
+
+        let configured_provider = doc.get("model_provider").and_then(|item| item.as_str());
+        if let Some(ext) =
+            configured_provider.filter(|id| *id != "openai" && *id != CC_USE_PROVIDER_KEY)
+        {
+            return Err(CodexConfigError::WriteError(format!(
+                "Cannot enable coexist mode while model_provider is set to external provider '{ext}'. Switch Codex back to Official or use Custom Provider Only mode."
+            )));
+        }
+
+        let backend_url = format!(
+            "http://127.0.0.1:{}{}",
+            proxy_port, CODEX_COEXIST_BACKEND_PATH
+        );
+        doc["openai_base_url"] = toml_edit::value(backend_url);
+        doc.as_table_mut().remove(DEPRECATED_TOP_LEVEL_KEY);
+
+        // Migrate off legacy pure takeover while keeping the `[model_providers.cc-use]`
+        // table if historical SQLite threads still reference it.
+        if doc
+            .get("model_provider")
+            .and_then(|item| item.as_str())
+            == Some(CC_USE_PROVIDER_KEY)
+        {
+            doc.as_table_mut().remove("model_provider");
+        }
+        let keep_legacy = self
+            .codex_dir()
+            .is_some_and(has_legacy_cc_use_threads);
+        if !keep_legacy {
+            if let Some(providers) = doc
+                .get_mut("model_providers")
+                .and_then(|item| item.as_table_mut())
+            {
+                providers.remove(CC_USE_PROVIDER_KEY);
+                if providers.is_empty() {
+                    doc.as_table_mut().remove("model_providers");
+                }
+            }
+        }
+
+        // Preserve the user's current model choice when it exists in the merged catalog.
+        let current_model = doc
+            .get("model")
+            .and_then(|item| item.as_str())
+            .map(ToOwned::to_owned);
+        let keep_current_model = current_model
+            .as_deref()
+            .is_some_and(|model| catalog_contains_model(merged_catalog, model));
+        if !keep_current_model {
+            if let Some(model) = default_model {
+                doc["model"] = toml_edit::value(model);
+                match catalog_default_reasoning_effort(merged_catalog, model) {
+                    Some(effort) => doc["model_reasoning_effort"] = toml_edit::value(effort),
+                    None => {
+                        doc.as_table_mut().remove("model_reasoning_effort");
+                    }
+                }
+            }
+        }
+
+        self.remember_original_model_catalog(&doc)?;
+        self.write_model_catalog(merged_catalog)?;
+        doc["model_catalog_json"] =
+            toml_edit::value(self.model_catalog_path.to_string_lossy().to_string());
+
+        write_atomic(&self.config_path, &doc.to_string())?;
+        Ok(backup_path.unwrap_or_else(|| PathBuf::from("")))
+    }
+
+    pub fn matches_coexist_catalog(
+        &self,
+        proxy_port: u16,
+        merged_catalog: &str,
+    ) -> Result<bool, CodexConfigError> {
+        let text = self.read_text()?;
+        if text.trim().is_empty() {
+            return Ok(false);
+        }
+        let doc = text
+            .parse::<DocumentMut>()
+            .map_err(|e| CodexConfigError::ParseError(format!("Invalid TOML: {}", e)))?;
+        let expected_url = format!(
+            "http://127.0.0.1:{}{}",
+            proxy_port, CODEX_COEXIST_BACKEND_PATH
+        );
+        let configured_provider = doc.get("model_provider").and_then(|item| item.as_str());
+        let provider_ok = configured_provider.is_none() || configured_provider == Some("openai");
+        let base_url_ok = doc.get("openai_base_url").and_then(|item| item.as_str())
+            == Some(expected_url.as_str());
+        let no_deprecated = doc.get(DEPRECATED_TOP_LEVEL_KEY).is_none();
+        let catalog_ok = self.is_our_model_catalog(&doc)
+            && fs::read_to_string(&self.model_catalog_path)
+                .map(|actual| actual == merged_catalog)
+                .unwrap_or(false);
+        Ok(provider_ok && base_url_ok && no_deprecated && catalog_ok)
+    }
+
     fn takeover_with_optional_catalog(
         &self,
         session_token: &str,
@@ -577,6 +887,14 @@ impl CodexConfigManager {
         };
 
         // 5. 顶层字段
+        // Clear coexist routing when explicitly entering pure takeover mode.
+        if doc
+            .get("openai_base_url")
+            .and_then(|item| item.as_str())
+            .is_some_and(is_cc_use_coexist_base_url)
+        {
+            doc.as_table_mut().remove("openai_base_url");
+        }
         doc["model_provider"] = toml_edit::value(CC_USE_PROVIDER_KEY);
         doc["model"] = toml_edit::value(model);
         match catalog.and_then(|catalog| catalog_default_reasoning_effort(catalog, model)) {
@@ -586,7 +904,8 @@ impl CodexConfigManager {
             }
             None => doc["model_reasoning_effort"] = toml_edit::value("high"),
         }
-        doc["disable_response_storage"] = toml_edit::value(true);
+        // `disable_response_storage` was removed in Codex 0.167; strip any leftover value.
+        doc.as_table_mut().remove(DEPRECATED_TOP_LEVEL_KEY);
         let mut clear_catalog_state_after_write = false;
         if let Some(catalog) = catalog {
             self.remember_original_model_catalog(&doc)?;
@@ -722,15 +1041,26 @@ impl CodexConfigManager {
     /// 把 cc-use 覆写过的键还原成快照里的值;快照里没有该键说明接管前就没有,
     /// 删除即可。其余字段一律不动。
     fn restore_overwritten_fields(&self, doc: &mut DocumentMut, snapshot: Option<&DocumentMut>) {
-        // `model_provider` 是我们的标记:不是 cc-use 就说明这个文件从未被接管,
-        // 里面的 model 等字段是用户自己的,不能碰。
-        let ours = doc
+        let is_pure_takeover = doc
             .get("model_provider")
             .and_then(|item: &toml_edit::Item| item.as_str())
             == Some(CC_USE_PROVIDER_KEY);
+        let is_coexist = doc
+            .get("openai_base_url")
+            .and_then(|item: &toml_edit::Item| item.as_str())
+            .is_some_and(is_cc_use_coexist_base_url);
+        let ours = is_pure_takeover || is_coexist;
 
         if ours {
             for key in OVERWRITTEN_TOP_LEVEL_KEYS {
+                if *key == "openai_base_url" && !is_coexist {
+                    let current_base = doc.get("openai_base_url").and_then(|item| item.as_str());
+                    let should_restore_base =
+                        current_base.is_none() || current_base.is_some_and(is_cc_use_coexist_base_url);
+                    if !should_restore_base {
+                        continue;
+                    }
+                }
                 match snapshot.and_then(|snapshot| snapshot.get(key)) {
                     Some(item) => doc[*key] = item.clone(),
                     None => {
@@ -738,6 +1068,8 @@ impl CodexConfigManager {
                     }
                 }
             }
+            // Never restore the deprecated `disable_response_storage` key.
+            doc.as_table_mut().remove(DEPRECATED_TOP_LEVEL_KEY);
         }
 
         if self.is_our_model_catalog(doc) {
@@ -749,13 +1081,18 @@ impl CodexConfigManager {
             }
         }
 
-        if let Some(providers) = doc
-            .get_mut("model_providers")
-            .and_then(|item: &mut toml_edit::Item| item.as_table_mut())
-        {
-            providers.remove(CC_USE_PROVIDER_KEY);
-            if providers.is_empty() {
-                doc.as_table_mut().remove("model_providers");
+        let keep_legacy_table = self
+            .codex_dir()
+            .is_some_and(has_legacy_cc_use_threads);
+        if !keep_legacy_table {
+            if let Some(providers) = doc
+                .get_mut("model_providers")
+                .and_then(|item: &mut toml_edit::Item| item.as_table_mut())
+            {
+                providers.remove(CC_USE_PROVIDER_KEY);
+                if providers.is_empty() {
+                    doc.as_table_mut().remove("model_providers");
+                }
             }
         }
     }
@@ -788,10 +1125,10 @@ impl CodexConfigManager {
             .parse::<DocumentMut>()
             .map_err(|e| CodexConfigError::ParseError(format!("Invalid TOML: {}", e)))?;
 
-        let has_provider = doc
+        let configured_provider = doc
             .get("model_provider")
-            .and_then(|item: &toml_edit::Item| item.as_str())
-            == Some(CC_USE_PROVIDER_KEY);
+            .and_then(|item: &toml_edit::Item| item.as_str());
+        let has_provider = configured_provider == Some(CC_USE_PROVIDER_KEY);
 
         let has_provider_table = doc
             .get("model_providers")
@@ -799,7 +1136,13 @@ impl CodexConfigManager {
             .and_then(|table| table.get(CC_USE_PROVIDER_KEY))
             .is_some();
 
-        Ok(has_provider && has_provider_table)
+        let is_coexist = (configured_provider.is_none() || configured_provider == Some("openai"))
+            && doc
+                .get("openai_base_url")
+                .and_then(|item: &toml_edit::Item| item.as_str())
+                .is_some_and(is_cc_use_coexist_base_url);
+
+        Ok((has_provider && has_provider_table) || is_coexist)
     }
 
     /// 检查是否已接管
@@ -878,9 +1221,11 @@ impl CodexConfigManager {
         let provider_name = provider_table
             .and_then(|table| table.get("name"))
             .and_then(|item| item.as_str());
-        let disable_response_storage = doc
-            .get("disable_response_storage")
-            .and_then(|item| item.as_bool());
+        let no_deprecated = doc.get(DEPRECATED_TOP_LEVEL_KEY).is_none();
+        let no_coexist_url = doc
+            .get("openai_base_url")
+            .and_then(|item| item.as_str())
+            .is_none_or(|url| !is_cc_use_coexist_base_url(url));
         let configured_model = doc.get("model").and_then(|item| item.as_str());
         let configured_reasoning_effort = doc
             .get("model_reasoning_effort")
@@ -903,7 +1248,8 @@ impl CodexConfigManager {
         Ok(configured_provider == Some(CC_USE_PROVIDER_KEY)
             && wire_api == Some("responses")
             && provider_name == Some("CC Use")
-            && disable_response_storage == Some(true)
+            && no_deprecated
+            && no_coexist_url
             && bearer == Some(token)
             && base_url == Some(expected_base_url.as_str())
             && requires_openai_auth == Some(true)
@@ -931,6 +1277,9 @@ impl DesktopConfigFiles for CodexConfigManager {
             return Ok(ConfigFacts {
                 status: DesktopConnectionStatus::NotFound,
                 token: None,
+                codex_mode: None,
+                external_provider: None,
+                legacy_history_kept: false,
             });
         }
         let text = fs::read_to_string(&self.config_path).map_err(|_| {
@@ -939,24 +1288,58 @@ impl DesktopConfigFiles for CodexConfigManager {
         let doc = text.parse::<DocumentMut>().map_err(|_| {
             "Codex configuration contains invalid TOML. Repair it and retry.".to_string()
         })?;
-        let ours =
-            doc.get("model_provider").and_then(|item| item.as_str()) == Some(CC_USE_PROVIDER_KEY);
-        let token = if ours {
-            doc.get("model_providers")
+        let configured_provider = doc.get("model_provider").and_then(|item| item.as_str());
+        let has_cc_use_table = doc
+            .get("model_providers")
+            .and_then(|item| item.get(CC_USE_PROVIDER_KEY))
+            .is_some();
+        let legacy_history_kept =
+            has_cc_use_table && self.codex_dir().is_some_and(has_legacy_cc_use_threads);
+
+        if configured_provider == Some(CC_USE_PROVIDER_KEY) {
+            let token = doc
+                .get("model_providers")
                 .and_then(|item| item.get(CC_USE_PROVIDER_KEY))
                 .and_then(|item| item.get("experimental_bearer_token"))
                 .and_then(|item| item.as_str())
-                .map(str::to_owned)
-        } else {
-            None
-        };
+                .map(str::to_owned);
+            return Ok(ConfigFacts {
+                status: if has_cc_use_table {
+                    DesktopConnectionStatus::TakenOver
+                } else {
+                    DesktopConnectionStatus::Unknown
+                },
+                token,
+                codex_mode: Some(CodexAccessMode::Takeover),
+                external_provider: None,
+                legacy_history_kept,
+            });
+        }
+
+        let is_coexist = (configured_provider.is_none() || configured_provider == Some("openai"))
+            && doc
+                .get("openai_base_url")
+                .and_then(|item| item.as_str())
+                .is_some_and(is_cc_use_coexist_base_url);
+        if is_coexist {
+            return Ok(ConfigFacts {
+                status: DesktopConnectionStatus::TakenOver,
+                token: None,
+                codex_mode: Some(CodexAccessMode::Coexist),
+                external_provider: None,
+                legacy_history_kept,
+            });
+        }
+
+        let external_provider = configured_provider
+            .filter(|id| *id != "openai" && *id != CC_USE_PROVIDER_KEY)
+            .map(str::to_owned);
         Ok(ConfigFacts {
-            status: if ours {
-                DesktopConnectionStatus::TakenOver
-            } else {
-                DesktopConnectionStatus::Official
-            },
-            token,
+            status: DesktopConnectionStatus::Official,
+            token: None,
+            codex_mode: None,
+            external_provider,
+            legacy_history_kept,
         })
     }
 }
@@ -983,10 +1366,11 @@ fn write_atomic(path: &Path, content: &str) -> Result<(), CodexConfigError> {
 // ── Tauri commands ──
 
 use super::desktop_connection::{
-    self, ConfigFacts, DesktopChangeSource, DesktopClientKind, DesktopConfigFiles,
-    DesktopConnectionStatus, DesktopOperationResult,
+    self, CodexAccessMode, ConfigFacts, DesktopChangeSource, DesktopClientKind,
+    DesktopConfigFiles, DesktopConnectionStatus, DesktopOperationResult,
 };
 use crate::db::Database;
+use crate::shared_runtime::{CODEX_COEXIST_MODELS_SETTING_KEY, CODEX_TAKEOVER_MODE_SETTING_KEY};
 use std::sync::{Arc, Mutex};
 use tauri::State;
 
@@ -1032,7 +1416,9 @@ pub fn codex_config_restore_typed(
         .map_err(|_| "Desktop database is unavailable.".to_string())?;
     desktop_connection::restore_with_config(&db, DesktopClientKind::Codex, &mgr, || {
         mgr.restore(None)
-            .map_err(|_| "Cannot restore Codex configuration files. Check file access.".to_string())
+            .map_err(|_| "Cannot restore Codex configuration files. Check file access.".to_string())?;
+        let _ = db.settings_delete_value(CODEX_COEXIST_MODELS_SETTING_KEY);
+        Ok(())
     })
 }
 
@@ -1162,16 +1548,67 @@ pub async fn codex_config_apply_with_profile_inner(
                 .into(),
         );
     }
-    codex_apply_with_catalog_and_profile(
-        &db,
-        &mgr,
-        &provider_id,
-        &api_key_id,
-        client_profile_id.as_deref(),
-        &codex_model,
-        &catalog,
-        model_ids.len(),
-    )
+
+    let mode = match db
+        .settings_get_value(CODEX_TAKEOVER_MODE_SETTING_KEY)
+        .ok()
+        .flatten()
+        .as_deref()
+    {
+        Some("takeover") => CodexAccessMode::Takeover,
+        _ => CodexAccessMode::Coexist,
+    };
+
+    let coexist_models_json = serde_json::to_string(&model_ids)
+        .map_err(|_| "Cannot encode Codex model list.".to_string())?;
+
+    match mode {
+        CodexAccessMode::Coexist => {
+            let official_models = mgr
+                .codex_dir()
+                .map(read_official_codex_models)
+                .unwrap_or_default();
+            let merged_catalog = build_coexist_codex_catalog(official_models, &catalog)?;
+            desktop_connection::apply_with_config_and_profile(
+                &db,
+                DesktopClientKind::Codex,
+                &provider_id,
+                &api_key_id,
+                client_profile_id.as_deref(),
+                DesktopChangeSource::User,
+                &mgr,
+                Some(model_ids.len()),
+                |_token, port| {
+                    db.settings_set_value(CODEX_COEXIST_MODELS_SETTING_KEY, &coexist_models_json)
+                        .map_err(|_| "Cannot save Codex model routing list.".to_string())?;
+                    if !mgr
+                        .matches_coexist_catalog(port, &merged_catalog)
+                        .map_err(|_| {
+                            "Cannot compare Codex configuration. Check the config file and retry."
+                                .to_string()
+                        })?
+                    {
+                        mgr.apply_coexist(port, Some(&codex_model), &merged_catalog)
+                            .map_err(|_| {
+                                "Cannot write Codex configuration or model catalog. Check file access and retry.".to_string()
+                            })?;
+                    }
+                    Ok(())
+                },
+            )
+        }
+        CodexAccessMode::Takeover => codex_apply_with_catalog_and_models(
+            &db,
+            &mgr,
+            &provider_id,
+            &api_key_id,
+            client_profile_id.as_deref(),
+            &codex_model,
+            &catalog,
+            model_ids.len(),
+            Some(&coexist_models_json),
+        ),
+    }
 }
 
 #[allow(dead_code)]
@@ -1207,6 +1644,31 @@ pub(crate) fn codex_apply_with_catalog_and_profile(
     catalog: &str,
     model_count: usize,
 ) -> Result<DesktopOperationResult, String> {
+    codex_apply_with_catalog_and_models(
+        db,
+        mgr,
+        provider_id,
+        api_key_id,
+        client_profile_id,
+        model,
+        catalog,
+        model_count,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn codex_apply_with_catalog_and_models(
+    db: &Database,
+    mgr: &CodexConfigManager,
+    provider_id: &str,
+    api_key_id: &str,
+    client_profile_id: Option<&str>,
+    model: &str,
+    catalog: &str,
+    model_count: usize,
+    coexist_models_json: Option<&str>,
+) -> Result<DesktopOperationResult, String> {
     desktop_connection::apply_with_config_and_profile(
         db,
         DesktopClientKind::Codex,
@@ -1217,6 +1679,10 @@ pub(crate) fn codex_apply_with_catalog_and_profile(
         mgr,
         Some(model_count),
         |token, port| {
+            if let Some(models_json) = coexist_models_json {
+                db.settings_set_value(CODEX_COEXIST_MODELS_SETTING_KEY, models_json)
+                    .map_err(|_| "Cannot save Codex model routing list.".to_string())?;
+            }
             if !mgr
                 .matches_takeover_catalog(token, port, model, Some(catalog))
                 .map_err(|_| {
@@ -1422,7 +1888,7 @@ mod tests {
         let text = fs::read_to_string(&manager.config_path).unwrap();
         assert!(text.contains("model_provider = \"cc-use\""));
         assert!(text.contains("model = \"gpt-5.5\""));
-        assert!(text.contains("disable_response_storage = true"));
+        assert!(!text.contains("disable_response_storage"));
         assert!(text.contains("[model_providers.cc-use]"));
         assert!(text.contains("base_url = \"http://127.0.0.1:22345/v1\""));
         assert!(text.contains("wire_api = \"responses\""));
@@ -1670,6 +2136,102 @@ experimental_bearer_token = "session-old"
         assert!(manager.is_taken_over().unwrap());
 
         manager.restore(None).unwrap();
+        assert!(!manager.is_taken_over().unwrap());
+    }
+
+    #[test]
+    fn test_coexist_merges_catalog_and_keeps_official_model_choice() {
+        let (manager, _temp) = create_test_manager();
+        let codex_dir = manager.config_path.parent().unwrap();
+        fs::create_dir_all(codex_dir).unwrap();
+        fs::write(
+            &manager.config_path,
+            "model = \"gpt-6.3-astra\"\ndisable_response_storage = true\n",
+        )
+        .unwrap();
+
+        let official = vec![serde_json::json!({
+            "slug": "gpt-6.3-astra",
+            "display_name": "GPT-6.3 Astra",
+            "visibility": "list",
+            "priority": 1
+        })];
+        let custom = build_codex_model_catalog("DeepSeek", &["deepseek-v4-flash".into()]).unwrap();
+        let merged = build_coexist_codex_catalog(official, &custom).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&merged).unwrap();
+        let models = parsed["models"].as_array().unwrap();
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0]["slug"], "gpt-6.3-astra");
+        assert_eq!(models[1]["slug"], "deepseek-v4-flash");
+        assert_eq!(models[1]["priority"], 2);
+        assert_eq!(models[1]["prefer_websockets"], false);
+
+        manager
+            .apply_coexist(22345, Some("deepseek-v4-flash"), &merged)
+            .unwrap();
+        let text = fs::read_to_string(&manager.config_path).unwrap();
+        assert!(text.contains("openai_base_url = \"http://127.0.0.1:22345/backend-api/codex\""));
+        assert!(text.contains("model = \"gpt-6.3-astra\""));
+        assert!(!text.contains("disable_response_storage"));
+        assert!(!text.contains("model_provider = \"cc-use\""));
+        assert!(manager
+            .matches_coexist_catalog(22345, &merged)
+            .unwrap());
+
+        let facts = manager.inspect().unwrap();
+        assert_eq!(facts.status, DesktopConnectionStatus::TakenOver);
+        assert_eq!(facts.codex_mode, Some(CodexAccessMode::Coexist));
+        assert!(facts.token.is_none());
+
+        manager.restore(None).unwrap();
+        let restored = fs::read_to_string(&manager.config_path).unwrap();
+        assert!(!restored.contains("openai_base_url"));
+        assert!(restored.contains("model = \"gpt-6.3-astra\""));
+    }
+
+    #[test]
+    fn test_restore_keeps_cc_use_table_when_legacy_threads_exist() {
+        let (manager, _temp) = create_test_manager();
+        let codex_dir = manager.config_path.parent().unwrap();
+        fs::create_dir_all(codex_dir).unwrap();
+        let db_path = codex_dir.join("state_5.sqlite");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO threads (id, model_provider) VALUES ('t1', 'cc-use')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        manager.takeover("session-legacy", 22345).unwrap();
+        manager.restore(None).unwrap();
+
+        let text = fs::read_to_string(&manager.config_path).unwrap();
+        assert!(!text.contains("model_provider = \"cc-use\""));
+        assert!(text.contains("[model_providers.cc-use]"));
+        let facts = manager.inspect().unwrap();
+        assert_eq!(facts.status, DesktopConnectionStatus::Official);
+        assert!(facts.legacy_history_kept);
+    }
+
+    #[test]
+    fn test_inspect_reports_external_custom_provider() {
+        let (manager, _temp) = create_test_manager();
+        fs::create_dir_all(manager.config_path.parent().unwrap()).unwrap();
+        fs::write(
+            &manager.config_path,
+            "model_provider = \"my-gateway\"\n\n[model_providers.my-gateway]\nname = \"My Gateway\"\n",
+        )
+        .unwrap();
+
+        let facts = manager.inspect().unwrap();
+        assert_eq!(facts.status, DesktopConnectionStatus::Official);
+        assert_eq!(facts.external_provider.as_deref(), Some("my-gateway"));
         assert!(!manager.is_taken_over().unwrap());
     }
 }

@@ -415,6 +415,102 @@ pub async fn proxy_handler(
         }
     };
 
+    let mut req = req;
+    let mut coexist_session_override: Option<String> = None;
+    let mut effective_req_path = req_path.clone();
+    let mut pre_read_body: Option<axum::body::Bytes> = None;
+
+    if let Some(codex_rest) = strip_codex_backend_prefix(&req_path).map(str::to_string) {
+        if peer_ip.is_some_and(|ip| !ip.is_loopback()) {
+            let reason = "Codex coexistence router is only accessible from loopback";
+            emit.reject(reason);
+            return Err(error_response(StatusCode::FORBIDDEN, reason));
+        }
+        let is_codex_ws = req
+            .headers()
+            .get("upgrade")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+        if is_codex_ws {
+            // Codex 0.179+ treats HTTP 426 on Responses WebSocket upgrade as a
+            // permanent per-session fallback to HTTP POST `/responses`.
+            emit.reject("WebSocket disabled for Codex coexistence router");
+            return Err(error_response(
+                StatusCode::UPGRADE_REQUIRED,
+                "WebSocket disabled for Codex coexistence router; fall back to HTTP",
+            ));
+        }
+
+        let (mut parts, body) = req.into_parts();
+        let body_bytes = match axum::body::to_bytes(body, MAX_REQUEST_BODY_BYTES).await {
+            Ok(b) => b,
+            Err(_) => {
+                emit.reject("Failed to read request body");
+                return Err(error_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "Request body exceeds local size limit or could not be read",
+                ));
+            }
+        };
+
+        let codex_rest_path = codex_rest.split('?').next().unwrap_or(&codex_rest);
+        let is_responses_post = parts.method == axum::http::Method::POST
+            && matches!(codex_rest_path, "/responses" | "/responses/compact");
+
+        let custom_route_token = if is_responses_post {
+            let model_name = serde_json::from_slice::<serde_json::Value>(&body_bytes)
+                .ok()
+                .and_then(|v| {
+                    v.get("model")
+                        .and_then(|m| m.as_str())
+                        .map(|s| s.trim().to_string())
+                })
+                .filter(|s| !s.is_empty());
+            if let Some(model) = model_name {
+                emit.model = Some(model.clone());
+                match state.db.lock() {
+                    Ok(db) => {
+                        let token = db
+                            .settings_get_value(crate::shared_runtime::CODEX_SESSION_TOKEN_SETTING_KEY)
+                            .ok()
+                            .flatten()
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty());
+                        token.filter(|tok| is_codex_coexist_custom_model(&db, tok, &model))
+                    }
+                    Err(_) => None,
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some(session_token) = custom_route_token {
+            // Strictly isolate ChatGPT / OpenAI identity headers before routing
+            // to a third-party provider in coexist mode.
+            strip_chatgpt_identity_headers(&mut parts.headers);
+            coexist_session_override = Some(session_token);
+            effective_req_path = format!("/v1{}", codex_rest);
+            pre_read_body = Some(body_bytes);
+            req = Request::from_parts(parts, Body::empty());
+        } else {
+            return forward_codex_official_passthrough(
+                &state,
+                &request_id,
+                parts.method,
+                &codex_rest,
+                &logged_req_path,
+                parts.headers,
+                body_bytes,
+                start_time,
+                request_permits,
+            )
+            .await;
+        }
+    }
+
     let route_execution = {
         let db = match state.db.lock() {
             Ok(db) => db,
@@ -426,12 +522,18 @@ pub async fn proxy_handler(
                 ));
             }
         };
-        let route_plan = route_plan_with_codex_takeover_fallback(&db, &req_path, &request_auth);
-        match build_route_execution(&db, &req_path, route_plan, inbound_style, &emit) {
+        let route_plan = if let Some(session_token) = coexist_session_override {
+            RoutePlan::ExplicitSession { session_token }
+        } else {
+            route_plan_with_codex_takeover_fallback(&db, &effective_req_path, &request_auth)
+        };
+        match build_route_execution(&db, &effective_req_path, route_plan, inbound_style, &emit) {
             Ok(re) => re,
             Err(resp) => return Err(resp),
         }
     };
+
+    let req_path = effective_req_path;
 
     // Gateway model discovery strictly serves the provider's saved model
     // catalog (`provider_model_catalogs`) so every gateway and client sees the
@@ -842,15 +944,18 @@ pub async fn proxy_handler(
     headers.remove("host");
     headers.remove("content-length");
 
-    let body_bytes = match axum::body::to_bytes(req.into_body(), MAX_REQUEST_BODY_BYTES).await {
-        Ok(b) => b,
-        Err(_) => {
-            emit.reject("Failed to read request body");
-            return Err(error_response(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Request body exceeds local size limit or could not be read",
-            ));
-        }
+    let body_bytes = match pre_read_body {
+        Some(b) => b,
+        None => match axum::body::to_bytes(req.into_body(), MAX_REQUEST_BODY_BYTES).await {
+            Ok(b) => b,
+            Err(_) => {
+                emit.reject("Failed to read request body");
+                return Err(error_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "Request body exceeds local size limit or could not be read",
+                ));
+            }
+        },
     };
 
     let req_only_path = req_path.split('?').next().unwrap_or(&req_path);
@@ -1948,6 +2053,205 @@ fn strip_claude_desktop_prefix(req_path: &str) -> &str {
     } else {
         req_path
     }
+}
+
+const CODEX_BACKEND_PREFIX: &str = "/backend-api/codex";
+const CODEX_OFFICIAL_CHATGPT_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
+const CODEX_OFFICIAL_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
+
+fn strip_codex_backend_prefix(req_path: &str) -> Option<&str> {
+    let rest = req_path.strip_prefix(CODEX_BACKEND_PREFIX)?;
+    if rest.is_empty() {
+        Some("/")
+    } else if rest.starts_with('/') || rest.starts_with('?') {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
+fn is_codex_coexist_custom_model(db: &Database, session_token: &str, model: &str) -> bool {
+    let target = model.trim();
+    if target.is_empty() {
+        return false;
+    }
+    if let Ok(Some(raw)) =
+        db.settings_get_value(crate::shared_runtime::CODEX_COEXIST_MODELS_SETTING_KEY)
+    {
+        if let Ok(list) = serde_json::from_str::<Vec<String>>(&raw) {
+            if list.iter().any(|entry| entry.eq_ignore_ascii_case(target)) {
+                return true;
+            }
+        }
+    }
+    let Ok(Some(session)) = db.proxy_session_get(session_token) else {
+        return false;
+    };
+    let raw_aliases = session
+        .client_profile_id
+        .as_deref()
+        .and_then(|pid| {
+            db.settings_get_value(
+                &crate::shared_runtime::model_mapping::alias_table_key_for_profile(pid),
+            )
+            .ok()
+            .flatten()
+        })
+        .or_else(|| {
+            db.settings_get_value(&crate::shared_runtime::model_mapping::alias_table_key(
+                &session.api_key_id,
+                "codex",
+            ))
+            .ok()
+            .flatten()
+        });
+    raw_aliases
+        .and_then(|raw| serde_json::from_str::<std::collections::BTreeMap<String, String>>(&raw).ok())
+        .is_some_and(|map| map.keys().any(|k| k.eq_ignore_ascii_case(target)))
+}
+
+fn strip_chatgpt_identity_headers(headers: &mut HeaderMap) {
+    let to_remove: Vec<axum::http::header::HeaderName> = headers
+        .keys()
+        .filter(|name| {
+            let lower = name.as_str().to_ascii_lowercase();
+            matches!(
+                lower.as_str(),
+                "authorization" | "cookie" | "x-api-key" | "x-goog-api-key"
+            ) || lower.starts_with("chatgpt-")
+                || lower.starts_with("x-chatgpt-")
+                || lower.starts_with("x-codex-")
+                || lower.starts_with("openai-")
+                || lower.starts_with("x-openai-")
+                || lower.starts_with("oai-")
+                || lower.starts_with("x-oai-")
+        })
+        .cloned()
+        .collect();
+    for name in to_remove {
+        headers.remove(name);
+    }
+}
+
+fn codex_official_upstream_url(headers: &HeaderMap, codex_rest: &str) -> String {
+    let has_chatgpt_account = headers.contains_key("chatgpt-account-id");
+    let bearer_is_api_key = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| {
+            let trimmed = raw.trim();
+            let rest = trimmed
+                .strip_prefix("Bearer ")
+                .or_else(|| trimmed.strip_prefix("bearer "))?;
+            Some(rest.trim().starts_with("sk-"))
+        })
+        .unwrap_or(false);
+    let base = if has_chatgpt_account || !bearer_is_api_key {
+        CODEX_OFFICIAL_CHATGPT_BASE_URL
+    } else {
+        CODEX_OFFICIAL_OPENAI_BASE_URL
+    };
+    format!("{base}{codex_rest}")
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn forward_codex_official_passthrough(
+    state: &Arc<ProxyState>,
+    request_id: &str,
+    method: axum::http::Method,
+    codex_rest: &str,
+    logged_req_path: &str,
+    mut headers: HeaderMap,
+    body_bytes: axum::body::Bytes,
+    start_time: std::time::Instant,
+    request_permits: RequestPermits,
+) -> Result<Response<Body>, Response<Body>> {
+    let upstream_url = codex_official_upstream_url(&headers, codex_rest);
+    strip_hop_by_hop_headers(&mut headers);
+    headers.remove("host");
+    headers.remove("content-length");
+    headers.remove("accept-encoding");
+
+    let client = match crate::services::http_client::outbound_client_for_provider(None) {
+        Ok(client) => client,
+        Err(error) => {
+            state.emit_console(ConsoleEvent::upstream_error(
+                request_id,
+                method.as_str(),
+                logged_req_path,
+                start_time.elapsed().as_millis() as u64,
+                &upstream_url,
+                Some("OpenAI Official"),
+                None,
+                &error,
+            ));
+            return Err(error_response(StatusCode::BAD_GATEWAY, &error));
+        }
+    };
+
+    let upstream_resp =
+        match build_upstream_request(&client, &method, &upstream_url, &headers, &body_bytes)
+            .send()
+            .await
+        {
+            Ok(resp) => resp,
+            Err(error) => {
+                let message = error.to_string();
+                state.emit_console(ConsoleEvent::upstream_error(
+                    request_id,
+                    method.as_str(),
+                    logged_req_path,
+                    start_time.elapsed().as_millis() as u64,
+                    &upstream_url,
+                    Some("OpenAI Official"),
+                    None,
+                    &message,
+                ));
+                return Err(error_response(StatusCode::BAD_GATEWAY, &message));
+            }
+        };
+
+    let status = upstream_resp.status();
+    let mut resp_headers = upstream_resp.headers().clone();
+    strip_hop_by_hop_headers(&mut resp_headers);
+    let is_streaming = resp_headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
+
+    state.emit_console(ConsoleEvent::ok(
+        request_id,
+        method.as_str(),
+        logged_req_path,
+        status.as_u16(),
+        start_time.elapsed().as_millis() as u64,
+        &upstream_url,
+        Some("OpenAI Official"),
+        None,
+        is_streaming,
+    ));
+
+    let mut response = Response::builder().status(status.as_u16());
+    for (name, value) in &resp_headers {
+        if should_forward_response_header(name.as_str()) {
+            if let Ok(v) = value.to_str() {
+                response = response.header(name.as_str(), v);
+            }
+        }
+    }
+
+    let body_stream = upstream_resp.bytes_stream().map(move |chunk| {
+        let _keep_permits = &request_permits;
+        chunk.map_err(std::io::Error::other)
+    });
+    Ok(response
+        .body(Body::from_stream(body_stream))
+        .unwrap_or_else(|_| {
+            Response::builder()
+                .status(500)
+                .body(Body::from("Internal error"))
+                .unwrap()
+        }))
 }
 
 /// 如果 req_path 的开头与 base_path 的结尾有公共部分（如 /v1），
@@ -5365,5 +5669,68 @@ mod tests {
         assert_eq!(rows[0].upstream_request_model.as_deref(), Some("grok-4.5"));
         assert_eq!(rows[0].response_model, None);
         assert_eq!(rows[0].model.as_deref(), Some("grok-4.5"));
+    }
+
+    #[test]
+    fn codex_backend_prefix_strips_only_exact_segment() {
+        assert_eq!(
+            super::strip_codex_backend_prefix("/backend-api/codex/responses"),
+            Some("/responses")
+        );
+        assert_eq!(
+            super::strip_codex_backend_prefix("/backend-api/codex/models?client_version=0.179.0"),
+            Some("/models?client_version=0.179.0")
+        );
+        assert_eq!(
+            super::strip_codex_backend_prefix("/backend-api/codex"),
+            Some("/")
+        );
+        assert_eq!(
+            super::strip_codex_backend_prefix("/backend-api/codex2/responses"),
+            None
+        );
+        assert_eq!(super::strip_codex_backend_prefix("/v1/responses"), None);
+    }
+
+    #[test]
+    fn codex_official_upstream_url_selects_chatgpt_or_openai_api() {
+        let mut chatgpt_headers = HeaderMap::new();
+        chatgpt_headers.insert("authorization", "Bearer eyJhbGciOi...".parse().unwrap());
+        chatgpt_headers.insert("chatgpt-account-id", "acct-123".parse().unwrap());
+        assert_eq!(
+            super::codex_official_upstream_url(&chatgpt_headers, "/responses"),
+            "https://chatgpt.com/backend-api/codex/responses"
+        );
+
+        let mut api_headers = HeaderMap::new();
+        api_headers.insert("authorization", "Bearer sk-openai-test".parse().unwrap());
+        assert_eq!(
+            super::codex_official_upstream_url(&api_headers, "/responses"),
+            "https://api.openai.com/v1/responses"
+        );
+    }
+
+    #[test]
+    fn strip_chatgpt_identity_headers_removes_all_account_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer secret".parse().unwrap());
+        headers.insert("chatgpt-account-id", "acct-123".parse().unwrap());
+        headers.insert("cookie", "session=abc".parse().unwrap());
+        headers.insert("x-codex-turn-state", "state".parse().unwrap());
+        headers.insert("openai-organization", "org-1".parse().unwrap());
+        headers.insert("openai-project", "proj-1".parse().unwrap());
+        headers.insert("x-openai-internal-codex-responses-lite", "1".parse().unwrap());
+        headers.insert("content-type", "application/json".parse().unwrap());
+
+        super::strip_chatgpt_identity_headers(&mut headers);
+
+        assert!(!headers.contains_key("authorization"));
+        assert!(!headers.contains_key("chatgpt-account-id"));
+        assert!(!headers.contains_key("cookie"));
+        assert!(!headers.contains_key("x-codex-turn-state"));
+        assert!(!headers.contains_key("openai-organization"));
+        assert!(!headers.contains_key("openai-project"));
+        assert!(!headers.contains_key("x-openai-internal-codex-responses-lite"));
+        assert!(headers.contains_key("content-type"));
     }
 }

@@ -59,11 +59,17 @@ impl DesktopConfigFiles for TestConfig {
                 Ok(ConfigFacts {
                     status: DesktopConnectionStatus::TakenOver,
                     token: value["token"].as_str().map(str::to_owned),
+                    codex_mode: None,
+                    external_provider: None,
+                    legacy_history_kept: false,
                 })
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(ConfigFacts {
                 status: DesktopConnectionStatus::NotFound,
                 token: None,
+                codex_mode: None,
+                external_provider: None,
+                legacy_history_kept: false,
             }),
             Err(_) => Err("Fixture configuration cannot be read.".into()),
         }

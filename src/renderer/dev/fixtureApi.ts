@@ -838,6 +838,17 @@ export function createFixtureApi(options: FixtureOptions = {}) {
           clientProfileId ? { providerId, apiKeyId, profileId: clientProfileId } : { providerId, apiKeyId },
         ),
       restore: async (client) => desktopOperation(client, null),
+      refreshCodexApp: async () => ({
+        status: 'refreshed' as const,
+        restartedPids: [],
+        newPids: [],
+      }),
+      setCodexMode: async (mode) => {
+        if (state.desktops.codex) {
+          state.desktops.codex.codexMode = mode
+        }
+        return null
+      },
     },
     configTakeover: {
       readCodex: async () =>

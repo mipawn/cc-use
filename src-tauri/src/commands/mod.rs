@@ -4,6 +4,7 @@ pub mod balance;
 pub mod claude_desktop_config;
 pub mod cli_tool;
 pub mod client_profiles;
+pub mod codex_app_refresh;
 pub mod codex_config;
 pub mod console;
 pub mod desktop_connection;
