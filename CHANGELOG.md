@@ -5,6 +5,22 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [3.31.0] - 2026-12-22
+
+### Added
+
+- **CLI 非交互按方案启动与参数透传**：`cc-use claude` 与 `cc-use grok` 新增 `-p` / `--profile <名称或ID>` 与 `--default`（互斥）非交互启动选项，供外部工具直接指定线路启动（无配置方案时回退匹配密钥 ID 或别名）；支持通过 `-- <args...>` 将参数原样透传给目标客户端（不做二次 shell 展开，且不将 prompt 落盘到临时脚本）。
+- **Codex 官方与三方模型共存及免重启热刷新**：新增 Codex 官方 + 三方共存模式，合并官方模型缓存与自定义目录并在 `/backend-api/codex` 按模型分流；新增 macOS 仅重启 Codex app-server 的免重启热刷新能力与界面入口。
+
+### Fixed
+
+- **CLI 非交互管道与输出隔离**：修复 wrapper 后台启动导致非交互 stdin 被 POSIX `/bin/sh` 重定向到 `/dev/null` 的问题（显式 `<&0`），为后台心跳循环追加 `>/dev/null 2>&1` 避免子进程退出后管道阻塞，并将启动实例横幅改为输出至 `stderr`，防止污染 `claude -p --output-format json` 等机器解析输出。
+- **Codex 历史会话与外部配置兼容**：停止写入已废弃的 `disable_response_storage`，按历史 SQLite 会话保留 `cc-use` 供应商并保护外部自定义供应商；补齐 `proxy::handler` 单元测试缺失的 `HeaderMap` 导入。
+
+### Changed
+
+- **CLI 方案匹配与错误诊断**：重名、未找到、空白 `--profile` 与未设置默认方案统一返回退出码 `2` 并列出候选 ID 与用法提示；关联供应商或密钥不可用及跨客户端方案返回退出码 `1` 并逐条列出具体原因；方案模式下默认解析仅认项目绑定 `client_profile_id` 与 `is_default`。
+
 ## [3.30.0] - 2026-12-14
 
 ### Added
