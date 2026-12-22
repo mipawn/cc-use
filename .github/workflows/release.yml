@@ -7,35 +7,17 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    strategy:
-      fail-fast: false
-      # tauri-action creates the shared Release and merges latest.json.
-      # Serialize uploads to avoid racing over the same release/tag/assets.
-      max-parallel: 1
-      matrix:
-        include:
-          # macOS ARM (Apple Silicon)
-          # GitHub retired the macOS 14 images on 2026-11-02: naming a retired
-          # image cancels the job before any step runs with
-          # "The configuration 'macos-14-arm64-us-default' is not supported".
-          # macos-latest tracks the newest arm64 image (currently macos-26), so
-          # the label cannot expire again; both targets cross-build on arm64.
-          - platform: macos-latest
-            args: --target aarch64-apple-darwin
-            target: aarch64-apple-darwin
-            assetName: '[name]-[version]-mac-arm[ext]'
-          # macOS Intel (x86_64)
-          - platform: macos-latest
-            args: --target x86_64-apple-darwin
-            target: x86_64-apple-darwin
-            assetName: '[name]-[version]-mac-intel[ext]'
-    runs-on: ${{ matrix.platform }}
+  preflight:
+    name: Preflight checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -47,55 +29,160 @@ jobs:
             exit 1
           fi
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Validate release metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: >-
+          node scripts/release-manifest.mjs preflight
+          --event "$EVENT_NAME"
+          --ref-name "$REF_NAME"
+          --config src-tauri/tauri.conf.json
+          --changelog CHANGELOG.md
+          --github-output "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.archLabel }})
+    needs: preflight
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # macOS ARM (Apple Silicon)
+          # GitHub retired the macOS 14 images on 2026-11-02; macos-latest tracks
+          # the newest arm64 image (currently macos-26) and both targets cross-build.
+          - target: aarch64-apple-darwin
+            archLabel: mac-arm
+          # macOS Intel (x86_64)
+          - target: x86_64-apple-darwin
+            archLabel: mac-intel
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
 
-      - name: Extract version changelog
-        if: github.event_name == 'push'
-        id: release_notes
-        run: >-
-          node scripts/extract-release-notes.mjs
-          --version "$GITHUB_REF_NAME"
-          --changelog CHANGELOG.md
-          --github-output "$GITHUB_OUTPUT"
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
 
-      - run: pnpm install
-
-      - uses: tauri-apps/tauri-action@v0
+      - name: Build Tauri bundle
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET: ${{ matrix.target }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        # Show the underlying DMG script error instead of only the bundler summary.
+        run: pnpm exec tauri build --target "$TARGET" --verbose
+
+      - name: Stage release assets
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH_LABEL: ${{ matrix.archLabel }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: >-
+          node scripts/release-manifest.mjs stage
+          --target "$TARGET"
+          --arch-label "$ARCH_LABEL"
+          --version "$VERSION"
+          --out-dir "release-assets/$ARCH_LABEL"
+
+      - uses: actions/upload-artifact@v7
         with:
-          tagName: ${{ github.event_name == 'workflow_dispatch' && format('test-{0}', github.run_id) || 'v__VERSION__' }}
-          releaseCommitish: ${{ github.sha }}
-          # Quoted: an unquoted scalar would end at the " #" below, and the
-          # workflow would fail to parse before any job runs.
-          releaseName: "${{ github.event_name == 'workflow_dispatch' && format('v__VERSION__ 测试版 #{0}', github.run_number) || 'v__VERSION__' }}"
-          releaseBody: |
-            ${{ steps.release_notes.outputs.body }}
+          name: release-${{ matrix.archLabel }}
+          path: release-assets/${{ matrix.archLabel }}
+          if-no-files-found: error
+          retention-days: 1
 
-            ---
+  publish:
+    name: Publish release
+    needs: [preflight, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
 
-            ## macOS 用户注意
-            由于本应用未进行 Apple 签名，macOS 可能会提示"文件已损坏"或"无法验证开发者"。
-            请在终端中执行以下命令后重新打开应用：
-            ```bash
-            sudo xattr -rd com.apple.quarantine /Applications/CC\ Use.app
-            ```
-            如果你的应用不在 `/Applications` 目录，请将路径替换为实际安装路径。
-          releaseDraft: false
-          prerelease: ${{ github.event_name == 'workflow_dispatch' }}
-          includeUpdaterJson: ${{ github.event_name == 'push' }}
-          assetNamePattern: ${{ matrix.assetName }}
-          # Show the underlying DMG script error instead of only the bundler summary.
-          args: ${{ matrix.args }} --verbose
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Prepare release notes and updater manifest
+        id: prepare
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: >-
+          node scripts/release-manifest.mjs prepare
+          --event "$EVENT_NAME"
+          --repo "$REPOSITORY"
+          --version "$VERSION"
+          --run-id "$RUN_ID"
+          --run-number "$RUN_NUMBER"
+          --changelog CHANGELOG.md
+          --assets-dir release-assets
+          --body-file release-body.md
+          --github-output "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.prepare.outputs.tag_name }}
+          TITLE: ${{ steps.prepare.outputs.release_name }}
+          PRERELEASE: ${{ steps.prepare.outputs.prerelease }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          FLAGS=()
+          if [ "$PRERELEASE" = "true" ]; then
+            FLAGS+=(--prerelease --latest=false)
+          fi
+          EXISTS=false
+          if VIEW_ERR=$(gh release view "$TAG" 2>&1 >/dev/null); then
+            EXISTS=true
+          elif [[ "$VIEW_ERR" == *"release not found"* ]]; then
+            EXISTS=false
+          else
+            echo "$VIEW_ERR" >&2
+            exit 1
+          fi
+          if [ "$EXISTS" = "true" ]; then
+            # Upload binaries before latest.json so the updater manifest never
+            # points to assets that are still being replaced or failed to upload.
+            BINARIES=()
+            for f in release-assets/*; do
+              [ "$(basename "$f")" = "latest.json" ] && continue
+              BINARIES+=("$f")
+            done
+            gh release upload "$TAG" "${BINARIES[@]}" --clobber
+            if [ -f release-assets/latest.json ]; then
+              gh release upload "$TAG" release-assets/latest.json --clobber
+            fi
+            gh release edit "$TAG" --title "$TITLE" --notes-file release-body.md --draft=false ${FLAGS[@]+"${FLAGS[@]}"}
+          else
+            gh release create "$TAG" release-assets/* --target "$TARGET_SHA" --title "$TITLE" --notes-file release-body.md ${FLAGS[@]+"${FLAGS[@]}"}
+          fi
