@@ -448,7 +448,7 @@ trap 'cc_use_stop_once $? shell_exit' EXIT HUP INT TERM
 cc_use_send_heartbeat
 
 if [ -n "${CC_USE_PRELAUNCH_COMMAND}" ]; then
-  cc_use_prelaunch_heartbeat_loop &
+  cc_use_prelaunch_heartbeat_loop >/dev/null 2>&1 &
   CC_USE_HB_PID=$!
   eval "$CC_USE_PRELAUNCH_COMMAND"
   CC_USE_PRELAUNCH_EXIT_CODE=$?
@@ -467,14 +467,22 @@ if [ "${CC_USE_FOREGROUND}" = "1" ]; then
   # Running it with `&` prevents it from reading the TTY and leaves a blank window.
   CC_USE_CHILD_PID=$$
 else
-  eval "$CC_USE_LAUNCH_COMMAND" &
+  if [ "$#" -gt 0 ]; then
+    eval "$CC_USE_LAUNCH_COMMAND \"\$@\"" <&0 &
+  else
+    eval "$CC_USE_LAUNCH_COMMAND" <&0 &
+  fi
   CC_USE_CHILD_PID=$!
 fi
 cc_use_send_heartbeat
-cc_use_heartbeat_loop &
+cc_use_heartbeat_loop >/dev/null 2>&1 &
 CC_USE_HB_PID=$!
 if [ "${CC_USE_FOREGROUND}" = "1" ]; then
-  eval "$CC_USE_LAUNCH_COMMAND"
+  if [ "$#" -gt 0 ]; then
+    eval "$CC_USE_LAUNCH_COMMAND \"\$@\""
+  else
+    eval "$CC_USE_LAUNCH_COMMAND"
+  fi
   CC_USE_EXIT_CODE=$?
 else
   wait "${CC_USE_CHILD_PID}"
@@ -522,6 +530,7 @@ fn prepare_managed_launch(
 
 /// Everything the CLI needs to run a freshly prepared instance inside the
 /// terminal it was invoked from.
+#[derive(Debug)]
 pub struct CliPreparedLaunch {
     pub instance_id: String,
     pub instance_label: String,
@@ -885,8 +894,112 @@ mod tests {
         let script = std::fs::read_to_string(&path).unwrap();
         assert!(script.contains("CC_USE_FOREGROUND=1"));
         assert!(script.contains(
-            "if [ \"${CC_USE_FOREGROUND}\" = \"1\" ]; then\n  eval \"$CC_USE_LAUNCH_COMMAND\""
+            "if [ \"${CC_USE_FOREGROUND}\" = \"1\" ]; then\n  if [ \"$#\" -gt 0 ]; then\n    eval \"$CC_USE_LAUNCH_COMMAND \\\"\\$@\\\"\"\n  else\n    eval \"$CC_USE_LAUNCH_COMMAND\"\n  fi"
         ));
+        assert!(script.contains("cc_use_prelaunch_heartbeat_loop >/dev/null 2>&1 &"));
+        assert!(script.contains("cc_use_heartbeat_loop >/dev/null 2>&1 &"));
+    }
+
+    #[test]
+    fn wrapper_forwards_extra_args_without_shell_expansion() {
+        for cli_type in ["claude_code", "grok"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("wrapper.sh");
+            let curl = dir.path().join("curl");
+            std::fs::write(&curl, "#!/bin/sh\nexit 0\n").unwrap();
+            set_script_permissions(&curl).unwrap();
+
+            let mut preview = preview(cli_type);
+            preview.env.insert(
+                "PATH".to_string(),
+                format!("{}:/usr/bin:/bin", dir.path().display()),
+            );
+            preview.command = "printf '[%s]\\n'".to_string();
+            write_managed_launch_script(
+                &path,
+                dir.path().to_str().unwrap(),
+                &preview,
+                "instance-test",
+                "test",
+                "management-token",
+                22345,
+            )
+            .unwrap();
+
+            let args = [
+                "-p",
+                "hello \"world\" 'single' $HOME `echo bad` $(echo injected)",
+                "",
+                "--output-format",
+                "json",
+            ];
+            let output = std::process::Command::new("/bin/sh")
+                .arg(&path)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{cli_type}");
+            let expected = args
+                .iter()
+                .map(|arg| format!("[{arg}]\n"))
+                .collect::<String>();
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                expected,
+                "{cli_type}"
+            );
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn claude_wrapper_preserves_piped_stdin_in_non_interactive_mode() {
+        use std::io::Write;
+        use std::process::Stdio;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wrapper.sh");
+        let curl = dir.path().join("curl");
+        std::fs::write(&curl, "#!/bin/sh\nexit 0\n").unwrap();
+        set_script_permissions(&curl).unwrap();
+
+        let mut preview = preview("claude_code");
+        preview.env.insert(
+            "PATH".to_string(),
+            format!("{}:/usr/bin:/bin", dir.path().display()),
+        );
+        preview.command = "cat".to_string();
+        write_managed_launch_script(
+            &path,
+            dir.path().to_str().unwrap(),
+            &preview,
+            "instance-test",
+            "test",
+            "management-token",
+            22345,
+        )
+        .unwrap();
+
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg(&path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"piped-input-payload")
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            "piped-input-payload"
+        );
+        assert!(!path.exists());
     }
 
     #[test]
@@ -958,10 +1071,13 @@ mod tests {
         let script = std::fs::read_to_string(&path).unwrap();
         assert!(script.starts_with("#!/bin/sh\nset -u\n\ncd '/tmp/project'\n"));
         assert!(script.contains("CC_USE_FOREGROUND=0"));
-        assert!(script.contains("eval \"$CC_USE_LAUNCH_COMMAND\" &\n  CC_USE_CHILD_PID=$!"));
+        assert!(script.contains(
+            "if [ \"$#\" -gt 0 ]; then\n    eval \"$CC_USE_LAUNCH_COMMAND \\\"\\$@\\\"\" <&0 &\n  else\n    eval \"$CC_USE_LAUNCH_COMMAND\" <&0 &\n  fi\n  CC_USE_CHILD_PID=$!"
+        ));
         assert!(script.contains("CC_USE_INSTANCE_PHASE=launching"));
         assert!(script.contains("\\\"phase\\\":\\\"${CC_USE_INSTANCE_PHASE}\\\""));
-        assert!(script.contains("cc_use_prelaunch_heartbeat_loop"));
+        assert!(script.contains("cc_use_prelaunch_heartbeat_loop >/dev/null 2>&1 &"));
+        assert!(script.contains("cc_use_heartbeat_loop >/dev/null 2>&1 &"));
         assert!(script.contains("CC_USE_INSTANCE_PHASE=running"));
         let syntax = std::process::Command::new("sh")
             .arg("-n")

@@ -8,7 +8,7 @@
 pub mod cmds;
 pub mod format;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use cmds::Ctx;
 
 #[derive(Parser)]
@@ -23,13 +23,43 @@ struct Cli {
     command: Command,
 }
 
+#[derive(Args, Debug, Default, Clone, PartialEq, Eq)]
+struct LaunchArgs {
+    /// 非交互启动：指定配置方案名称或 ID（无方案时可匹配密钥 ID 或别名）
+    #[arg(
+        short = 'p',
+        long = "profile",
+        value_name = "PROFILE",
+        conflicts_with = "default"
+    )]
+    profile: Option<String>,
+
+    /// 非交互启动：直接使用默认方案
+    #[arg(long = "default", conflicts_with = "profile")]
+    default: bool,
+
+    /// 透传给目标客户端（claude / grok）的额外参数，放在 `--` 之后
+    #[arg(last = true, allow_hyphen_values = true)]
+    args: Vec<String>,
+}
+
+impl LaunchArgs {
+    fn to_launch_options(&self) -> cmds::LaunchOptions {
+        cmds::LaunchOptions {
+            profile: self.profile.clone(),
+            use_default: self.default,
+            extra_args: self.args.clone(),
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// 选择一条线路，在当前终端启动 Claude Code
-    Claude,
+    Claude(LaunchArgs),
 
     /// 选择一条线路，在当前终端启动 Grok Build
-    Grok,
+    Grok(LaunchArgs),
 
     /// 供 Claude Code statusLine 调用，从 stdin 读取 JSON 并输出彩色 HUD；受管理实例的测速独占第三行
     #[command(hide = true)]
@@ -65,8 +95,10 @@ pub fn run() -> ! {
                 cmds::setup_statusline(*force)
             }
         }
-        Command::Claude => Ctx::open().and_then(|ctx| cmds::launch(&ctx, "claude_code")),
-        Command::Grok => Ctx::open().and_then(|ctx| cmds::launch(&ctx, "grok")),
+        Command::Claude(args) => Ctx::open()
+            .and_then(|ctx| cmds::launch_with_options(&ctx, "claude_code", &args.to_launch_options())),
+        Command::Grok(args) => Ctx::open()
+            .and_then(|ctx| cmds::launch_with_options(&ctx, "grok", &args.to_launch_options())),
     };
 
     match result {
@@ -75,5 +107,75 @@ pub fn run() -> ! {
             eprintln!("{}", error.message());
             std::process::exit(error.code());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_default_interactive_launch_commands() {
+        let cli = Cli::try_parse_from(["cc-use", "claude"]).unwrap();
+        match cli.command {
+            Command::Claude(args) => assert_eq!(args, LaunchArgs::default()),
+            _ => panic!("expected claude subcommand"),
+        }
+    }
+
+    #[test]
+    fn parses_profile_and_passthrough_args_without_flag_collision() {
+        let cli = Cli::try_parse_from([
+            "cc-use",
+            "claude",
+            "-p",
+            "prof-1",
+            "--",
+            "-p",
+            "hello world",
+            "--output-format",
+            "json",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Claude(args) => {
+                assert_eq!(args.profile.as_deref(), Some("prof-1"));
+                assert!(!args.default);
+                assert_eq!(args.args, vec!["-p", "hello world", "--output-format", "json"]);
+            }
+            _ => panic!("expected claude subcommand"),
+        }
+    }
+
+    #[test]
+    fn parses_default_flag_and_grok_passthrough_args() {
+        let claude =
+            Cli::try_parse_from(["cc-use", "claude", "--default", "--", "--resume"]).unwrap();
+        match claude.command {
+            Command::Claude(args) => {
+                assert!(args.default);
+                assert_eq!(args.profile, None);
+                assert_eq!(args.args, vec!["--resume"]);
+            }
+            _ => panic!("expected claude subcommand"),
+        }
+
+        let grok =
+            Cli::try_parse_from(["cc-use", "grok", "--profile", "Grok 主力", "--", "ask something"])
+                .unwrap();
+        match grok.command {
+            Command::Grok(args) => {
+                assert_eq!(args.profile.as_deref(), Some("Grok 主力"));
+                assert!(!args.default);
+                assert_eq!(args.args, vec!["ask something"]);
+            }
+            _ => panic!("expected grok subcommand"),
+        }
+    }
+
+    #[test]
+    fn rejects_conflicting_profile_and_default_flags() {
+        let err = Cli::try_parse_from(["cc-use", "claude", "-p", "main", "--default"]);
+        assert!(err.is_err());
     }
 }

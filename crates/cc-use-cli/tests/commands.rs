@@ -1,9 +1,12 @@
 //! Launch-entry behavior tests: route selection must be explicit, and a
 //! prepared launch must create the same instance state a GUI launch would.
 
-use cc_use_cli::cmds::{self, Ctx};
+use cc_use_cli::cmds::{self, Ctx, LaunchOptions};
 use cc_use_lib::db::Database;
-use cc_use_lib::models::{CreateApiKeyInput, CreateProjectInput, CreateProviderInput};
+use cc_use_lib::models::{
+    CreateApiKeyInput, CreateClientProfileInput, CreateProjectInput, CreateProviderInput,
+    UpdateApiKeyInput, UpsertProjectBindingInput,
+};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -202,6 +205,24 @@ fn public_help_only_exposes_launch_commands() {
             "unexpected public command: {hidden}\n{help}"
         );
     }
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_cc-use-cli"))
+        .args(["claude", "--help"])
+        .output()
+        .expect("run claude help");
+    assert!(output.status.success());
+    let claude_help = String::from_utf8(output.stdout).expect("utf-8 claude help");
+    assert!(claude_help.contains("--profile"), "{claude_help}");
+    assert!(claude_help.contains("--default"), "{claude_help}");
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_cc-use-cli"))
+        .args(["grok", "--help"])
+        .output()
+        .expect("run grok help");
+    assert!(output.status.success());
+    let grok_help = String::from_utf8(output.stdout).expect("utf-8 grok help");
+    assert!(grok_help.contains("--profile"), "{grok_help}");
+    assert!(grok_help.contains("--default"), "{grok_help}");
 }
 
 struct TempDb {
@@ -232,6 +253,7 @@ impl Drop for TempDb {
 struct Fixture {
     provider_id: String,
     key_a: String,
+    key_b: String,
     project_path: String,
 }
 
@@ -286,7 +308,7 @@ fn seed(db: &Database, cli_type: &str) -> Fixture {
         .expect("create api key")
     };
     let key_a = make_key("alpha");
-    let _key_b = make_key("bravo");
+    let key_b = make_key("bravo");
 
     let project_path = std::env::temp_dir()
         .join(format!("cc-use-cli-project-{}", nanoid::nanoid!(6)))
@@ -308,6 +330,7 @@ fn seed(db: &Database, cli_type: &str) -> Fixture {
     Fixture {
         provider_id: provider.id,
         key_a: key_a.id,
+        key_b: key_b.id,
         project_path,
     }
 }
@@ -343,4 +366,446 @@ fn launch_with_no_compatible_keys_fails_with_guidance() {
     assert!(error.message().contains("grok"), "got: {}", error.message());
     let _ = fixture.provider_id;
     let _ = fixture.key_a;
+    let _ = fixture.key_b;
+}
+
+fn create_profile(
+    db: &Database,
+    name: &str,
+    client_kind: &str,
+    provider_id: &str,
+    api_key_id: &str,
+    is_default: bool,
+) -> cc_use_lib::models::ClientProfile {
+    db.client_profile_create(&CreateClientProfileInput {
+        name: name.to_string(),
+        client_kind: client_kind.to_string(),
+        provider_id: provider_id.to_string(),
+        api_key_id: api_key_id.to_string(),
+        model_config: None,
+        connection_config: None,
+        launch_env: None,
+        is_default: Some(is_default),
+    })
+    .expect("create client profile")
+}
+
+struct ScriptGuard(PathBuf);
+
+impl Drop for ScriptGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn assert_prepared_instance(
+    ctx: &Ctx,
+    launch: cmds::PreparedCliLaunch,
+    expected_provider_id: &str,
+    expected_key_id: &str,
+    expected_profile_id: Option<&str>,
+) {
+    let script_guard = ScriptGuard(launch.prepared.script_path.clone());
+    assert!(
+        script_guard.0.exists(),
+        "wrapper script should be generated"
+    );
+    assert_eq!(launch.provider_id, expected_provider_id);
+    assert_eq!(launch.api_key_id, expected_key_id);
+    assert_eq!(launch.profile_id.as_deref(), expected_profile_id);
+
+    let instance = ctx
+        .db
+        .managed_instance_get(&launch.prepared.instance_id)
+        .unwrap()
+        .expect("managed instance created");
+    assert_eq!(instance.provider_id.as_deref(), Some(expected_provider_id));
+    assert_eq!(instance.api_key_id.as_deref(), Some(expected_key_id));
+    assert_eq!(instance.client_profile_id.as_deref(), expected_profile_id);
+
+    let session = ctx
+        .db
+        .proxy_session_get(&instance.session_token)
+        .unwrap()
+        .expect("proxy session created");
+    assert_eq!(session.provider_id, expected_provider_id);
+    assert_eq!(session.api_key_id, expected_key_id);
+    assert_eq!(session.client_profile_id.as_deref(), expected_profile_id);
+}
+
+#[test]
+fn prepare_launch_supports_non_interactive_profile_by_name_id_and_case() {
+    let mut temp = TempDb::new();
+    let fixture = seed(temp.db.as_ref().unwrap(), "claude_code");
+    let profile_a = create_profile(
+        temp.db.as_ref().unwrap(),
+        "Main Work",
+        "claude_code",
+        &fixture.provider_id,
+        &fixture.key_a,
+        false,
+    );
+    let profile_b = create_profile(
+        temp.db.as_ref().unwrap(),
+        "Backup Line",
+        "claude_code",
+        &fixture.provider_id,
+        &fixture.key_b,
+        false,
+    );
+    let ctx = Ctx::with_db(
+        temp.take(),
+        Some(std::env::temp_dir().join("cc-use-cli-no-project")),
+    );
+
+    let by_name = cmds::prepare_launch(
+        &ctx,
+        "claude_code",
+        &LaunchOptions {
+            profile: Some("Main Work".to_string()),
+            ..Default::default()
+        },
+    )
+    .expect("launch by exact name");
+    assert_prepared_instance(
+        &ctx,
+        by_name,
+        &fixture.provider_id,
+        &fixture.key_a,
+        Some(&profile_a.id),
+    );
+
+    let by_id = cmds::prepare_launch(
+        &ctx,
+        "claude_code",
+        &LaunchOptions {
+            profile: Some(profile_b.id.clone()),
+            ..Default::default()
+        },
+    )
+    .expect("launch by profile id");
+    assert_prepared_instance(
+        &ctx,
+        by_id,
+        &fixture.provider_id,
+        &fixture.key_b,
+        Some(&profile_b.id),
+    );
+
+    let by_case = cmds::prepare_launch(
+        &ctx,
+        "claude_code",
+        &LaunchOptions {
+            profile: Some("main work".to_string()),
+            ..Default::default()
+        },
+    )
+    .expect("launch by case-insensitive name");
+    assert_prepared_instance(
+        &ctx,
+        by_case,
+        &fixture.provider_id,
+        &fixture.key_a,
+        Some(&profile_a.id),
+    );
+}
+
+#[test]
+fn prepare_launch_with_default_honors_client_and_project_defaults() {
+    let mut temp = TempDb::new();
+    let fixture = seed(temp.db.as_ref().unwrap(), "claude_code");
+    let _profile_a = create_profile(
+        temp.db.as_ref().unwrap(),
+        "Alpha",
+        "claude_code",
+        &fixture.provider_id,
+        &fixture.key_a,
+        false,
+    );
+    let profile_b = create_profile(
+        temp.db.as_ref().unwrap(),
+        "Bravo",
+        "claude_code",
+        &fixture.provider_id,
+        &fixture.key_b,
+        false,
+    );
+    let mut ctx = Ctx::with_db(
+        temp.take(),
+        Some(std::env::temp_dir().join("cc-use-cli-no-project")),
+    );
+
+    let error = cmds::prepare_launch(
+        &ctx,
+        "claude_code",
+        &LaunchOptions {
+            use_default: true,
+            ..Default::default()
+        },
+    )
+    .expect_err("multiple profiles without default should require choice");
+    assert_eq!(error.code(), 2);
+    assert!(error.message().contains("Alpha"), "{}", error.message());
+    assert!(error.message().contains("Bravo"), "{}", error.message());
+
+    let project = ctx.db.project_list().unwrap().into_iter().next().unwrap();
+    ctx.db
+        .project_binding_upsert(
+            &project.id,
+            &UpsertProjectBindingInput {
+                cli_type: "claude_code".to_string(),
+                provider_id: Some(fixture.provider_id.clone()),
+                api_key_id: Some(fixture.key_b.clone()),
+                client_profile_id: Some(profile_b.id.clone()),
+                terminal_type: None,
+                prelaunch_command: None,
+            },
+        )
+        .unwrap();
+
+    ctx.cwd = Some(PathBuf::from(&fixture.project_path));
+    let launched = cmds::prepare_launch(
+        &ctx,
+        "claude_code",
+        &LaunchOptions {
+            use_default: true,
+            ..Default::default()
+        },
+    )
+    .expect("project default profile should launch");
+    assert_prepared_instance(
+        &ctx,
+        launched,
+        &fixture.provider_id,
+        &fixture.key_b,
+        Some(&profile_b.id),
+    );
+}
+
+#[test]
+fn prepare_launch_with_client_default_profile_outside_project() {
+    let mut temp = TempDb::new();
+    let fixture = seed(temp.db.as_ref().unwrap(), "claude_code");
+    let _profile_a = create_profile(
+        temp.db.as_ref().unwrap(),
+        "Alpha",
+        "claude_code",
+        &fixture.provider_id,
+        &fixture.key_a,
+        false,
+    );
+    let profile_default = create_profile(
+        temp.db.as_ref().unwrap(),
+        "Default Line",
+        "claude_code",
+        &fixture.provider_id,
+        &fixture.key_b,
+        true,
+    );
+    let ctx = Ctx::with_db(
+        temp.take(),
+        Some(std::env::temp_dir().join("cc-use-cli-no-project")),
+    );
+
+    let launched = cmds::prepare_launch(
+        &ctx,
+        "claude_code",
+        &LaunchOptions {
+            use_default: true,
+            ..Default::default()
+        },
+    )
+    .expect("client default profile should launch");
+    assert_prepared_instance(
+        &ctx,
+        launched,
+        &fixture.provider_id,
+        &fixture.key_b,
+        Some(&profile_default.id),
+    );
+}
+
+#[test]
+fn prepare_launch_reports_ambiguous_missing_unavailable_and_cross_client_profiles() {
+    let mut temp = TempDb::new();
+    let fixture = seed(temp.db.as_ref().unwrap(), "claude_code");
+    let dup_1 = create_profile(
+        temp.db.as_ref().unwrap(),
+        "Shared Name",
+        "claude_code",
+        &fixture.provider_id,
+        &fixture.key_a,
+        false,
+    );
+    let dup_2 = create_profile(
+        temp.db.as_ref().unwrap(),
+        "Shared Name",
+        "claude_code",
+        &fixture.provider_id,
+        &fixture.key_b,
+        false,
+    );
+    let _grok_profile = create_profile(
+        temp.db.as_ref().unwrap(),
+        "Grok Only",
+        "grok",
+        &fixture.provider_id,
+        &fixture.key_a,
+        false,
+    );
+    let ctx = Ctx::with_db(
+        temp.take(),
+        Some(std::env::temp_dir().join("cc-use-cli-no-project")),
+    );
+
+    let ambiguous = cmds::prepare_launch(
+        &ctx,
+        "claude_code",
+        &LaunchOptions {
+            profile: Some("Shared Name".to_string()),
+            ..Default::default()
+        },
+    )
+    .expect_err("duplicate profile names must fail with NeedsChoice");
+    assert_eq!(ambiguous.code(), 2);
+    assert!(ambiguous.message().contains(&dup_1.id));
+    assert!(ambiguous.message().contains(&dup_2.id));
+
+    let missing = cmds::prepare_launch(
+        &ctx,
+        "claude_code",
+        &LaunchOptions {
+            profile: Some("Does Not Exist".to_string()),
+            ..Default::default()
+        },
+    )
+    .expect_err("missing profile must fail with NeedsChoice");
+    assert_eq!(missing.code(), 2);
+    assert!(missing.message().contains("Shared Name"));
+
+    let cross_client = cmds::prepare_launch(
+        &ctx,
+        "claude_code",
+        &LaunchOptions {
+            profile: Some("Grok Only".to_string()),
+            ..Default::default()
+        },
+    )
+    .expect_err("cross-client profile must fail with Failed");
+    assert_eq!(cross_client.code(), 1);
+    assert!(cross_client.message().contains("grok"));
+
+    ctx.db
+        .api_key_update(&UpdateApiKeyInput {
+            id: fixture.key_a.clone(),
+            is_active: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    let inactive = cmds::prepare_launch(
+        &ctx,
+        "claude_code",
+        &LaunchOptions {
+            profile: Some(dup_1.id.clone()),
+            ..Default::default()
+        },
+    )
+    .expect_err("inactive key profile must fail with Failed");
+    assert_eq!(inactive.code(), 1);
+    assert!(inactive.message().contains("已停用"));
+
+    ctx.db
+        .api_key_update(&UpdateApiKeyInput {
+            id: fixture.key_b.clone(),
+            is_exhausted: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+    let exhausted = cmds::prepare_launch(
+        &ctx,
+        "claude_code",
+        &LaunchOptions {
+            profile: Some(dup_2.id.clone()),
+            ..Default::default()
+        },
+    )
+    .expect_err("exhausted key profile must fail with Failed");
+    assert_eq!(exhausted.code(), 1);
+    assert!(exhausted.message().contains("已耗尽"));
+
+    let both_unavailable = cmds::prepare_launch(
+        &ctx,
+        "claude_code",
+        &LaunchOptions {
+            profile: Some("Shared Name".to_string()),
+            ..Default::default()
+        },
+    )
+    .expect_err("multiple unavailable profiles must report every match");
+    assert_eq!(both_unavailable.code(), 1);
+    assert!(both_unavailable.message().contains(&dup_1.id));
+    assert!(both_unavailable.message().contains(&dup_2.id));
+    assert!(both_unavailable.message().contains("已停用"));
+    assert!(both_unavailable.message().contains("已耗尽"));
+}
+
+#[test]
+fn prepare_launch_ignores_legacy_project_key_when_profiles_exist() {
+    let mut temp = TempDb::new();
+    let fixture = seed(temp.db.as_ref().unwrap(), "claude_code");
+    let _non_default = create_profile(
+        temp.db.as_ref().unwrap(),
+        "Legacy Key Profile",
+        "claude_code",
+        &fixture.provider_id,
+        &fixture.key_a,
+        false,
+    );
+    let client_default = create_profile(
+        temp.db.as_ref().unwrap(),
+        "Client Default",
+        "claude_code",
+        &fixture.provider_id,
+        &fixture.key_b,
+        true,
+    );
+    let ctx = Ctx::with_db(temp.take(), Some(PathBuf::from(&fixture.project_path)));
+
+    let launched = cmds::prepare_launch(
+        &ctx,
+        "claude_code",
+        &LaunchOptions {
+            use_default: true,
+            ..Default::default()
+        },
+    )
+    .expect("client default profile should win over legacy project key");
+    assert_prepared_instance(
+        &ctx,
+        launched,
+        &fixture.provider_id,
+        &fixture.key_b,
+        Some(&client_default.id),
+    );
+}
+
+#[test]
+fn prepare_launch_falls_back_to_legacy_key_alias_when_no_profiles_exist() {
+    let mut temp = TempDb::new();
+    let fixture = seed(temp.db.as_ref().unwrap(), "claude_code");
+    let ctx = Ctx::with_db(
+        temp.take(),
+        Some(std::env::temp_dir().join("cc-use-cli-no-project")),
+    );
+
+    let launched = cmds::prepare_launch(
+        &ctx,
+        "claude_code",
+        &LaunchOptions {
+            profile: Some("bravo".to_string()),
+            ..Default::default()
+        },
+    )
+    .expect("legacy key alias should launch non-interactively");
+    assert_prepared_instance(&ctx, launched, &fixture.provider_id, &fixture.key_b, None);
 }

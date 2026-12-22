@@ -21,6 +21,7 @@ pub struct Ctx {
     pub verify_daemon: bool,
 }
 
+#[derive(Debug)]
 pub enum CliError {
     /// Something went wrong. Exit code 1.
     Failed(String),
@@ -152,6 +153,31 @@ impl LaunchRouteOption {
     }
 }
 
+fn profile_unavailability_reason(
+    db: &Database,
+    profile: &ClientProfile,
+) -> Result<Option<String>, CliError> {
+    let Some(provider) = db.provider_get(&profile.provider_id).map_err(db_err)? else {
+        return Ok(Some("关联供应商不存在".to_string()));
+    };
+    if !provider.is_active {
+        return Ok(Some(format!("关联供应商「{}」已停用", provider.name)));
+    }
+    let Some(key) = db.api_key_get(&profile.api_key_id).map_err(db_err)? else {
+        return Ok(Some("关联密钥不存在".to_string()));
+    };
+    if key.provider_id != provider.id {
+        return Ok(Some("关联密钥与供应商不匹配".to_string()));
+    }
+    if !key.is_active {
+        return Ok(Some(format!("关联密钥「{}」已停用", key_label(&key))));
+    }
+    if key.is_exhausted {
+        return Ok(Some(format!("关联密钥「{}」已耗尽", key_label(&key))));
+    }
+    Ok(None)
+}
+
 /// Compatible profiles for `client` (Scheme A), or fallback to legacy compatible keys
 /// when no profiles have been created for this client.
 fn compatible_launch_routes(
@@ -162,18 +188,15 @@ fn compatible_launch_routes(
     if !profiles.is_empty() {
         let mut out = Vec::new();
         for profile in profiles {
+            if profile_unavailability_reason(db, &profile)?.is_some() {
+                continue;
+            }
             let Some(provider) = db.provider_get(&profile.provider_id).map_err(db_err)? else {
                 continue;
             };
-            if !provider.is_active {
-                continue;
-            }
             let Some(key) = db.api_key_get(&profile.api_key_id).map_err(db_err)? else {
                 continue;
             };
-            if !key.is_active || key.is_exhausted || key.provider_id != provider.id {
-                continue;
-            }
             out.push(LaunchRouteOption {
                 profile: Some(profile),
                 provider,
@@ -406,44 +429,348 @@ fn clear_key_picker(lines: usize) {
     eprint!("{}", output);
 }
 
-/// Interactive pick from the compatible route list.
-fn pick_route(
-    interactive: bool,
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LaunchOptions {
+    pub profile: Option<String>,
+    pub use_default: bool,
+    pub extra_args: Vec<String>,
+}
+
+#[derive(Debug)]
+pub struct PreparedCliLaunch {
+    pub prepared: cc_use_lib::terminal::CliPreparedLaunch,
+    pub primary_label: String,
+    pub secondary_label: String,
+    pub provider_id: String,
+    pub api_key_id: String,
+    pub profile_id: Option<String>,
+}
+
+fn cli_subcommand_name(client: &str) -> &str {
+    match normalize_cli_type(client) {
+        "claude_code" => "claude",
+        other => other,
+    }
+}
+
+fn explicit_default_route_index(
     routes: &[LaunchRouteOption],
     default_profile_id: Option<&str>,
     default_key_id: Option<&str>,
-) -> Result<usize, CliError> {
-    let default_index = default_profile_id
-        .and_then(|pid| {
-            routes
-                .iter()
-                .position(|r| r.profile.as_ref().map(|p| p.id.as_str()) == Some(pid))
-        })
-        .or_else(|| default_key_id.and_then(|id| routes.iter().position(|r| r.key.id == id)))
-        .or_else(|| {
-            routes
-                .iter()
-                .position(|r| r.profile.as_ref().is_some_and(|p| p.is_default))
-        })
-        .unwrap_or(0);
+) -> Option<usize> {
+    if routes.iter().any(|r| r.profile.is_some()) {
+        return default_profile_id
+            .and_then(|pid| {
+                routes
+                    .iter()
+                    .position(|r| r.profile.as_ref().map(|p| p.id.as_str()) == Some(pid))
+            })
+            .or_else(|| {
+                routes
+                    .iter()
+                    .position(|r| r.profile.as_ref().is_some_and(|p| p.is_default))
+            });
+    }
+    default_key_id.and_then(|id| routes.iter().position(|r| r.key.id == id))
+}
 
-    if !interactive {
-        let mut msg = String::from("cc-use 需要在交互终端中选择线路：\n");
-        for (index, route) in routes.iter().enumerate() {
-            let marker = if index == default_index {
-                "  （已保存默认）"
-            } else {
-                ""
-            };
-            msg.push_str(&format!(
+fn format_route_choices(
+    client: &str,
+    routes: &[LaunchRouteOption],
+    default_index: Option<usize>,
+) -> String {
+    let mut msg = String::new();
+    for (index, route) in routes.iter().enumerate() {
+        let marker = if default_index == Some(index) {
+            "  （已保存默认）"
+        } else {
+            ""
+        };
+        match &route.profile {
+            Some(profile) => msg.push_str(&format!(
+                "  {}. {} ({}) · {}{}\n",
+                index + 1,
+                route.primary_label(),
+                profile.id,
+                route.secondary_label(),
+                marker
+            )),
+            None => msg.push_str(&format!(
                 "  {}. {} · {}{}\n",
                 index + 1,
                 route.primary_label(),
                 route.secondary_label(),
                 marker
+            )),
+        }
+    }
+    msg.push_str(&format!(
+        "非交互启动可使用：cc-use {} --profile <名称或ID> 或 --default",
+        cli_subcommand_name(client)
+    ));
+    msg
+}
+
+fn resolve_unique_match(
+    client: &str,
+    routes: &[LaunchRouteOption],
+    query: &str,
+    indices: &[usize],
+) -> Result<Option<usize>, CliError> {
+    match indices {
+        [] => Ok(None),
+        [only] => Ok(Some(*only)),
+        many => {
+            let mut msg = format!("名称「{}」匹配到多个可用线路，请使用 ID 精确指定：\n", query);
+            for &idx in many {
+                let route = &routes[idx];
+                let id = route
+                    .profile
+                    .as_ref()
+                    .map(|p| p.id.as_str())
+                    .unwrap_or(route.key.id.as_str());
+                msg.push_str(&format!(
+                    "  - {} ({}) · {}\n",
+                    route.primary_label(),
+                    id,
+                    route.secondary_label()
+                ));
+            }
+            msg.push_str(&format!(
+                "示例：cc-use {} --profile <ID>",
+                cli_subcommand_name(client)
+            ));
+            Err(CliError::NeedsChoice(msg))
+        }
+    }
+}
+
+fn match_route_by_query(
+    client: &str,
+    routes: &[LaunchRouteOption],
+    query: &str,
+) -> Result<Option<usize>, CliError> {
+    let has_profiles = routes.iter().any(|r| r.profile.is_some());
+    if has_profiles {
+        let exact_id: Vec<usize> = routes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| {
+                r.profile
+                    .as_ref()
+                    .is_some_and(|p| p.id == query)
+                    .then_some(i)
+            })
+            .collect();
+        if let Some(idx) = resolve_unique_match(client, routes, query, &exact_id)? {
+            return Ok(Some(idx));
+        }
+
+        let exact_name: Vec<usize> = routes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| {
+                r.profile
+                    .as_ref()
+                    .is_some_and(|p| p.name == query)
+                    .then_some(i)
+            })
+            .collect();
+        if let Some(idx) = resolve_unique_match(client, routes, query, &exact_name)? {
+            return Ok(Some(idx));
+        }
+
+        let ci_name: Vec<usize> = routes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| {
+                r.profile
+                    .as_ref()
+                    .is_some_and(|p| p.name.eq_ignore_ascii_case(query))
+                    .then_some(i)
+            })
+            .collect();
+        return resolve_unique_match(client, routes, query, &ci_name);
+    }
+
+    let exact_key_id: Vec<usize> = routes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| (r.key.id == query).then_some(i))
+        .collect();
+    if let Some(idx) = resolve_unique_match(client, routes, query, &exact_key_id)? {
+        return Ok(Some(idx));
+    }
+
+    let exact_alias: Vec<usize> = routes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| (r.key.alias.as_deref() == Some(query)).then_some(i))
+        .collect();
+    if let Some(idx) = resolve_unique_match(client, routes, query, &exact_alias)? {
+        return Ok(Some(idx));
+    }
+
+    let ci_alias: Vec<usize> = routes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| {
+            r.key
+                .alias
+                .as_deref()
+                .is_some_and(|alias| alias.eq_ignore_ascii_case(query))
+                .then_some(i)
+        })
+        .collect();
+    resolve_unique_match(client, routes, query, &ci_alias)
+}
+
+fn find_matching_profiles<'a>(
+    profiles: &'a [ClientProfile],
+    query: &str,
+) -> Vec<&'a ClientProfile> {
+    let exact_id: Vec<_> = profiles.iter().filter(|p| p.id == query).collect();
+    if !exact_id.is_empty() {
+        return exact_id;
+    }
+    let exact_name: Vec<_> = profiles.iter().filter(|p| p.name == query).collect();
+    if !exact_name.is_empty() {
+        return exact_name;
+    }
+    profiles
+        .iter()
+        .filter(|p| p.name.eq_ignore_ascii_case(query))
+        .collect()
+}
+
+fn diagnose_unmatched_profile(
+    db: &Database,
+    client: &str,
+    query: &str,
+) -> Result<Option<CliError>, CliError> {
+    let normalized_client = normalize_cli_type(client);
+    let all_profiles = db.client_profile_list(None).map_err(db_err)?;
+
+    let same_client: Vec<ClientProfile> = all_profiles
+        .iter()
+        .filter(|p| normalize_cli_type(&p.client_kind) == normalized_client)
+        .cloned()
+        .collect();
+    let same_matches = find_matching_profiles(&same_client, query);
+    if !same_matches.is_empty() {
+        if let [profile] = same_matches.as_slice() {
+            let reason = profile_unavailability_reason(db, profile)?
+                .unwrap_or_else(|| "当前不可用".to_string());
+            return Ok(Some(CliError::Failed(format!(
+                "方案「{}」不可用：{}。",
+                profile.name, reason
+            ))));
+        }
+        let mut msg = format!("名称「{}」匹配到多个不可用方案：\n", query);
+        for profile in same_matches {
+            let reason = profile_unavailability_reason(db, profile)?
+                .unwrap_or_else(|| "当前不可用".to_string());
+            msg.push_str(&format!("  - {} ({})：{}\n", profile.name, profile.id, reason));
+        }
+        return Ok(Some(CliError::Failed(msg.trim_end().to_string())));
+    }
+
+    let other_client: Vec<ClientProfile> = all_profiles
+        .into_iter()
+        .filter(|p| normalize_cli_type(&p.client_kind) != normalized_client)
+        .collect();
+    let other_matches = find_matching_profiles(&other_client, query);
+    if !other_matches.is_empty() {
+        if let [profile] = other_matches.as_slice() {
+            return Ok(Some(CliError::Failed(format!(
+                "方案「{}」属于 {}，不能用于启动 {}。",
+                profile.name,
+                cli_subcommand_name(&profile.client_kind),
+                cli_subcommand_name(client)
+            ))));
+        }
+        let mut msg = format!(
+            "方案「{}」属于其他客户端，不能用于启动 {}：\n",
+            query,
+            cli_subcommand_name(client)
+        );
+        for profile in other_matches {
+            msg.push_str(&format!(
+                "  - {} ({}) · {}\n",
+                profile.name,
+                profile.id,
+                cli_subcommand_name(&profile.client_kind)
             ));
         }
-        return Err(CliError::NeedsChoice(msg.trim_end().to_string()));
+        return Ok(Some(CliError::Failed(msg.trim_end().to_string())));
+    }
+
+    Ok(None)
+}
+
+fn select_route(
+    db: &Database,
+    client: &str,
+    interactive: bool,
+    routes: &[LaunchRouteOption],
+    default_profile_id: Option<&str>,
+    default_key_id: Option<&str>,
+    options: &LaunchOptions,
+) -> Result<usize, CliError> {
+    let explicit_default = explicit_default_route_index(routes, default_profile_id, default_key_id);
+
+    if let Some(raw_profile) = options.profile.as_deref() {
+        let query = raw_profile.trim();
+        if query.is_empty() {
+            return Err(CliError::NeedsChoice("方案名称或 ID 不能为空。".to_string()));
+        }
+        if let Some(index) = match_route_by_query(client, routes, query)? {
+            return Ok(index);
+        }
+        if let Some(error) = diagnose_unmatched_profile(db, client, query)? {
+            return Err(error);
+        }
+        let choices = format_route_choices(client, routes, explicit_default);
+        return Err(CliError::NeedsChoice(format!(
+            "未找到方案「{}」，当前可用线路：\n{}",
+            query, choices
+        )));
+    }
+
+    if options.use_default {
+        if let Some(index) = explicit_default {
+            return Ok(index);
+        }
+        if routes.len() == 1 {
+            return Ok(0);
+        }
+        let choices = format_route_choices(client, routes, None);
+        return Err(CliError::NeedsChoice(format!(
+            "未设置默认方案，请先在应用内设为默认或通过 --profile 指定：\n{}",
+            choices
+        )));
+    }
+
+    pick_route(interactive, client, routes, default_profile_id, default_key_id)
+}
+
+/// Interactive pick from the compatible route list.
+fn pick_route(
+    interactive: bool,
+    client: &str,
+    routes: &[LaunchRouteOption],
+    default_profile_id: Option<&str>,
+    default_key_id: Option<&str>,
+) -> Result<usize, CliError> {
+    let explicit_default = explicit_default_route_index(routes, default_profile_id, default_key_id);
+    let default_index = explicit_default.unwrap_or(0);
+
+    if !interactive {
+        let choices = format_route_choices(client, routes, explicit_default);
+        return Err(CliError::NeedsChoice(format!(
+            "cc-use 需要在交互终端中选择线路：\n{}",
+            choices
+        )));
     }
 
     let mut terminal = RawTerminal::enter()?;
@@ -538,12 +865,12 @@ fn cli_launch_context(project: Option<&Project>, cwd: &Path, client: &str) -> Cl
     }
 }
 
-/// Launch a terminal CLI in the terminal we were invoked from.
-///
-/// Every launch shows the compatible route list. The project's GUI-configured
-/// default is preselected, so pressing Enter is the shortest path while another
-/// route remains one arrow-key press away.
-pub fn launch(ctx: &Ctx, client: &str) -> CmdResult {
+/// Prepare a managed CLI launch without exec'ing the wrapper script.
+pub fn prepare_launch(
+    ctx: &Ctx,
+    client: &str,
+    options: &LaunchOptions,
+) -> Result<PreparedCliLaunch, CliError> {
     ensure_daemon_available(ctx)?;
     let cwd = ctx
         .cwd
@@ -555,8 +882,25 @@ pub fn launch(ctx: &Ctx, client: &str) -> CmdResult {
         Some(project) => project_default_route(ctx, project, client)?,
         None => None,
     };
+    if options
+        .profile
+        .as_deref()
+        .is_some_and(|raw| raw.trim().is_empty())
+    {
+        return Err(CliError::NeedsChoice("方案名称或 ID 不能为空。".to_string()));
+    }
     let routes = compatible_launch_routes(&ctx.db, client)?;
     if routes.is_empty() {
+        if let Some(query) = options
+            .profile
+            .as_deref()
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+        {
+            if let Some(error) = diagnose_unmatched_profile(&ctx.db, client, query)? {
+                return Err(error);
+            }
+        }
         return Err(CliError::Failed(format!(
             "没有任何可用方案或密钥启用了 {}。先在应用内配置启动方案。",
             client
@@ -567,17 +911,30 @@ pub fn launch(ctx: &Ctx, client: &str) -> CmdResult {
         .and_then(|p| p.bindings.get(client))
         .and_then(|b| b.client_profile_id.as_deref());
     let default_key_id = default_route.as_ref().map(|(_, key)| key.id.as_str());
-    let index = pick_route(ctx.interactive, &routes, default_profile_id, default_key_id)?;
+    let index = select_route(
+        &ctx.db,
+        client,
+        ctx.interactive,
+        &routes,
+        default_profile_id,
+        default_key_id,
+        options,
+    )?;
     let chosen = routes.into_iter().nth(index).expect("index validated");
 
     let launch_context = cli_launch_context(project.as_ref(), &cwd, client);
+    let primary_label = chosen.primary_label();
+    let secondary_label = chosen.secondary_label();
+    let provider_id = chosen.provider.id.clone();
+    let api_key_id = chosen.key.id.clone();
+    let profile_id = chosen.profile.as_ref().map(|p| p.id.clone());
 
     let prepared = cc_use_lib::terminal::prepare_cli_terminal_launch_with_profile(
         &ctx.db,
         client,
-        &chosen.provider.id,
-        &chosen.key.id,
-        chosen.profile.as_ref().map(|p| p.id.as_str()),
+        &provider_id,
+        &api_key_id,
+        profile_id.as_deref(),
         launch_context.project_id.as_deref(),
         &launch_context.project_name,
         &launch_context.working_dir,
@@ -585,18 +942,41 @@ pub fn launch(ctx: &Ctx, client: &str) -> CmdResult {
     )
     .map_err(CliError::Failed)?;
 
-    println!(
+    Ok(PreparedCliLaunch {
+        prepared,
+        primary_label,
+        secondary_label,
+        provider_id,
+        api_key_id,
+        profile_id,
+    })
+}
+
+/// Launch a terminal CLI in the terminal we were invoked from.
+///
+/// Interactive mode shows the compatible route list with the project's default
+/// preselected. Pass `--profile` or `--default` to launch non-interactively,
+/// and append `-- <args...>` to forward arguments to the target client.
+pub fn launch(ctx: &Ctx, client: &str) -> CmdResult {
+    launch_with_options(ctx, client, &LaunchOptions::default())
+}
+
+pub fn launch_with_options(ctx: &Ctx, client: &str, options: &LaunchOptions) -> CmdResult {
+    let launch = prepare_launch(ctx, client, options)?;
+
+    // Print the instance banner to stderr so stdout remains clean for callers
+    // piping or parsing client output (e.g. `claude -p --output-format json`).
+    eprintln!(
         "实例 {}  {} · {}",
-        prepared.instance_label,
-        chosen.primary_label(),
-        chosen.secondary_label()
+        launch.prepared.instance_label, launch.primary_label, launch.secondary_label
     );
 
     // Hand the terminal to the wrapper. exec replaces this process so the CLI
     // (heartbeat, trap, stop reporting) runs exactly like a GUI-launched one.
     use std::os::unix::process::CommandExt;
     let error = std::process::Command::new("/bin/sh")
-        .arg(&prepared.script_path)
+        .arg(&launch.prepared.script_path)
+        .args(&options.extra_args)
         .exec();
     // exec only returns on failure.
     Err(CliError::Failed(format!("启动失败: {}", error)))
