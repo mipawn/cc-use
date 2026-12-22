@@ -4248,7 +4248,7 @@ mod tests {
         effective_session_cli_type, estimate_input_tokens, extract_error_message,
         has_billable_usage, is_codex_responses_request_path, is_count_tokens_path, record_usage,
         route_plan_with_codex_takeover_fallback, route_uses_bearer_auth, session_client_config_key,
-        should_forward_response_header, strip_hop_by_hop_headers, LogContext,
+        should_forward_response_header, strip_hop_by_hop_headers, HeaderMap, LogContext,
         RequestCancellationGuard, RequestOutcome, RouteExecution, SseModelNormalizingStream,
         StreamConsoleCtx, UpstreamAuthScheme, UsageTrackingStream,
         MAX_SSE_MODEL_NORMALIZATION_LINE_BYTES,
