@@ -361,13 +361,8 @@ export default function DshSyncModal({
                             {gw.providerName}
                           </Typography.Text>
                           {openCodeGo && (
-                            <Tag
-                              color={status?.hasHeaderPlugin ? 'blue' : 'warning'}
-                              style={{ marginInlineEnd: 0 }}
-                            >
-                              {status?.hasHeaderPlugin
-                                ? t('dshSync.headerPluginReady')
-                                : t('dshSync.headerPluginTip')}
+                            <Tag color='blue' style={{ marginInlineEnd: 0 }}>
+                              {t('dshSync.headerPluginReady')}
                             </Tag>
                           )}
                         </Space>

@@ -1,17 +1,18 @@
 //! Direct configuration sync for DeepSeek Harness (DSH).
 //!
-//! Writes `cc-use-*` multi-protocol provider routes into `~/.dsh/profiles/*/cordis.patch.yml`
-//! under the built-in `llm-pi-ai` (`@deepseek-ai/dsh-llm-pi-ai`) plugin and stores
-//! gateway session tokens under `CC_USE_GW_*` keys in `~/.dsh/.credentials.yaml`.
-//! Never reads or exposes existing credentials to the UI, and never mutates
-//! non-`cc-use-` entries.
+//! Writes a self-contained multi-protocol provider plugin (`~/.dsh/cc-use-provider.mjs`),
+//! inserts it with `cc-use-*` provider routes into `~/.dsh/profiles/*/cordis.patch.yml`,
+//! and stores gateway session tokens under `CC_USE_GW_*` keys in `~/.dsh/.credentials.yaml`.
+//! Each gateway is synced as one DSH provider supporting multiple wire protocols per model.
+//! Legacy `cc-use-*` entries under `llm-pi-ai` are cleaned up on sync/remove without
+//! touching user-owned entries or exposing existing credentials to the UI.
 
 use crate::db::Database;
 use crate::models::Gateway;
 use crate::shared_runtime::{gateway_model_policy, model_mapping::ClientModel};
 use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Sequence, Value as YamlValue};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -20,7 +21,10 @@ pub const CREDENTIAL_REF_PREFIX: &str = "CC_USE_GW_";
 const TARGET_PROFILES: [&str; 4] = ["desktop", "web", "headless", "acp"];
 const PRIMARY_PROFILES: [&str; 2] = ["desktop", "web"];
 const DSH_PI_AI_ID: &str = "llm-pi-ai";
-const DSH_PI_AI_NAME: &str = "@deepseek-ai/dsh-llm-pi-ai";
+const DSH_PROVIDER_PLUGIN_ID: &str = "cc-use-provider";
+const DSH_PROVIDER_PLUGIN_FILENAME: &str = "cc-use-provider.mjs";
+const DSH_PROVIDER_PLUGIN_REL_NAME: &str = "../../cc-use-provider.mjs";
+const DSH_PROVIDER_PLUGIN_SOURCE: &str = include_str!("../../resources/dsh-cc-use-provider.mjs");
 const DEFAULT_CONTEXT_WINDOW: u64 = 200_000;
 const DEFAULT_MAX_TOKENS: u64 = 64_000;
 
@@ -147,26 +151,51 @@ fn synced_routes_in_patch(path: &Path) -> Vec<String> {
     let Ok(seq) = read_patch_sequence(path) else {
         return Vec::new();
     };
-    let Some(entry) = seq.iter().find(|e| entry_id(e) == Some(DSH_PI_AI_ID)) else {
-        return Vec::new();
-    };
-    let Some(providers) = entry
-        .as_mapping()
-        .and_then(|m| m.get(yaml_key("config")))
-        .and_then(YamlValue::as_mapping)
-        .and_then(|m| m.get(yaml_key("providers")))
-        .and_then(YamlValue::as_mapping)
-    else {
-        return Vec::new();
-    };
-    let mut routes: Vec<String> = providers
-        .keys()
-        .filter_map(YamlValue::as_str)
-        .filter(|key| key.starts_with(MANAGED_ROUTE_PREFIX))
-        .map(str::to_string)
-        .collect();
-    routes.sort();
-    routes
+    let mut routes: BTreeSet<String> = BTreeSet::new();
+
+    for entry in &seq {
+        if let Some(insert_items) = entry
+            .as_mapping()
+            .and_then(|m| m.get(yaml_key("insert")))
+            .and_then(YamlValue::as_sequence)
+        {
+            for item in insert_items {
+                if entry_id(item) != Some(DSH_PROVIDER_PLUGIN_ID) {
+                    continue;
+                }
+                if let Some(providers) = item
+                    .as_mapping()
+                    .and_then(|m| m.get(yaml_key("config")))
+                    .and_then(YamlValue::as_mapping)
+                    .and_then(|m| m.get(yaml_key("providers")))
+                    .and_then(YamlValue::as_mapping)
+                {
+                    for key in providers.keys().filter_map(YamlValue::as_str) {
+                        routes.insert(key.to_string());
+                    }
+                }
+            }
+        }
+        if entry_id(entry) == Some(DSH_PI_AI_ID) {
+            if let Some(providers) = entry
+                .as_mapping()
+                .and_then(|m| m.get(yaml_key("config")))
+                .and_then(YamlValue::as_mapping)
+                .and_then(|m| m.get(yaml_key("providers")))
+                .and_then(YamlValue::as_mapping)
+            {
+                for key in providers
+                    .keys()
+                    .filter_map(YamlValue::as_str)
+                    .filter(|key| key.starts_with(MANAGED_ROUTE_PREFIX))
+                {
+                    routes.insert(key.to_string());
+                }
+            }
+        }
+    }
+
+    routes.into_iter().collect()
 }
 
 fn is_shadowed_by_home_patch(home: &Path) -> bool {
@@ -175,17 +204,25 @@ fn is_shadowed_by_home_patch(home: &Path) -> bool {
         return false;
     };
     seq.iter().any(|entry| {
-        if entry_id(entry) != Some(DSH_PI_AI_ID) {
+        if entry_id(entry) != Some(DSH_PROVIDER_PLUGIN_ID) {
             return false;
         }
-        entry
-            .as_mapping()
-            .and_then(|m| m.get(yaml_key("config")))
-            .is_some_and(|cfg| !cfg.is_null())
+        let Some(map) = entry.as_mapping() else {
+            return false;
+        };
+        map.get(yaml_key("disabled"))
+            .and_then(YamlValue::as_bool)
+            == Some(true)
+            || map
+                .get(yaml_key("config"))
+                .is_some_and(|cfg| !cfg.is_null())
     })
 }
 
 fn detect_header_plugin(home: &Path) -> bool {
+    if home.join(DSH_PROVIDER_PLUGIN_FILENAME).exists() {
+        return true;
+    }
     for profile in PRIMARY_PROFILES {
         let pkg_path = home.join("profiles").join(profile).join("package.json");
         let Ok(raw) = fs::read_to_string(pkg_path) else {
@@ -270,16 +307,6 @@ fn infer_wire_protocol(model: &ClientModel) -> &'static str {
     }
 }
 
-fn protocol_short_suffix(api: &str) -> &'static str {
-    match api {
-        "openai-responses" => "responses",
-        "openai-completions" => "chat",
-        "anthropic-messages" => "anthropic",
-        "google-generative-ai" => "gemini",
-        _ => "api",
-    }
-}
-
 fn dsh_base_url(api: &str, proxy_port: u16) -> String {
     let gw = format!("http://127.0.0.1:{proxy_port}");
     match api {
@@ -354,15 +381,19 @@ fn build_reasoning_efforts_yaml(model: &ClientModel) -> Option<YamlValue> {
     None
 }
 
-fn build_dsh_model_yaml(model: &ClientModel) -> YamlValue {
+fn build_dsh_model_yaml(model: &ClientModel, proxy_port: u16) -> YamlValue {
     let mut map = Mapping::new();
     let name = if model.display_name.trim().is_empty() {
         model.id.trim()
     } else {
         model.display_name.trim()
     };
+    let api = infer_wire_protocol(model);
+    let base_url = dsh_base_url(api, proxy_port);
     map.insert(yaml_key("id"), yaml_key(model.id.trim()));
     map.insert(yaml_key("name"), yaml_key(name));
+    map.insert(yaml_key("api"), yaml_key(api));
+    map.insert(yaml_key("baseURL"), yaml_key(&base_url));
     map.insert(
         yaml_key("contextWindow"),
         YamlValue::Number(
@@ -398,18 +429,35 @@ fn build_dsh_model_yaml(model: &ClientModel) -> YamlValue {
 fn build_dsh_provider_yaml(
     display_name: &str,
     api_key_env: &str,
-    api: &str,
-    base_url: &str,
+    send_session_header: bool,
     models: &[ClientModel],
+    proxy_port: u16,
 ) -> YamlValue {
     let mut map = Mapping::new();
     map.insert(yaml_key("displayName"), yaml_key(display_name));
     map.insert(yaml_key("apiKeyEnv"), yaml_key(api_key_env));
-    map.insert(yaml_key("api"), yaml_key(api));
-    map.insert(yaml_key("baseURL"), yaml_key(base_url));
-    let model_seq: Vec<YamlValue> = models.iter().map(build_dsh_model_yaml).collect();
+    if send_session_header {
+        map.insert(yaml_key("sendSessionHeader"), YamlValue::Bool(true));
+    }
+    let model_seq: Vec<YamlValue> = models
+        .iter()
+        .map(|model| build_dsh_model_yaml(model, proxy_port))
+        .collect();
     map.insert(yaml_key("models"), YamlValue::Sequence(model_seq));
     YamlValue::Mapping(map)
+}
+
+fn write_plugin_file(home: &Path) -> Result<(), String> {
+    fs::create_dir_all(home)
+        .map_err(|e| format!("Failed to create DSH directory {}: {e}", home.display()))?;
+    let plugin_path = home.join(DSH_PROVIDER_PLUGIN_FILENAME);
+    let tmp_path = plugin_path.with_extension(format!("tmp.{}", nanoid::nanoid!(6)));
+    write_file_mode(&tmp_path, DSH_PROVIDER_PLUGIN_SOURCE.as_bytes(), false, true)?;
+    if let Err(err) = fs::rename(&tmp_path, &plugin_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed to persist {}: {err}", plugin_path.display()));
+    }
+    Ok(())
 }
 
 fn write_file_mode(
@@ -500,6 +548,9 @@ fn update_credentials_file(
         Mapping::new()
     };
 
+    if !root.contains_key(yaml_key("version")) {
+        root.insert(yaml_key("version"), YamlValue::Number(1.into()));
+    }
     let refs_key = yaml_key("refs");
     let mut refs_map = match root.remove(&refs_key) {
         Some(YamlValue::Mapping(map)) => map,
@@ -533,6 +584,81 @@ fn update_credentials_file(
     write_atomic_with_backup(&cred_path, &serialized, true)
 }
 
+fn remove_legacy_cc_use_routes(seq: &mut Sequence) -> bool {
+    let mut mutated = false;
+    for entry in seq.iter_mut() {
+        if entry_id(entry) != Some(DSH_PI_AI_ID) {
+            continue;
+        }
+        let Some(providers) = entry
+            .as_mapping_mut()
+            .and_then(|m| m.get_mut(yaml_key("config")))
+            .and_then(YamlValue::as_mapping_mut)
+            .and_then(|m| m.get_mut(yaml_key("providers")))
+            .and_then(YamlValue::as_mapping_mut)
+        else {
+            continue;
+        };
+        let stale_keys: Vec<YamlValue> = providers
+            .keys()
+            .filter(|k| {
+                k.as_str()
+                    .is_some_and(|s| s.starts_with(MANAGED_ROUTE_PREFIX))
+            })
+            .cloned()
+            .collect();
+        for key in stale_keys {
+            providers.remove(&key);
+            mutated = true;
+        }
+    }
+    mutated
+}
+
+fn remove_managed_plugin_inserts(seq: &mut Sequence) -> bool {
+    let mut removed = false;
+    let mut next_seq: Sequence = Vec::with_capacity(seq.len());
+    for mut entry in seq.drain(..) {
+        if let Some(map) = entry.as_mapping_mut() {
+            let insert_key = yaml_key("insert");
+            if let Some(YamlValue::Sequence(items)) = map.get_mut(&insert_key) {
+                let before = items.len();
+                items.retain(|item| entry_id(item) != Some(DSH_PROVIDER_PLUGIN_ID));
+                if items.len() != before {
+                    removed = true;
+                }
+                if items.is_empty() && map.len() == 1 {
+                    continue;
+                }
+            }
+        }
+        next_seq.push(entry);
+    }
+    *seq = next_seq;
+    removed
+}
+
+fn build_managed_insert_patch(managed_providers: &BTreeMap<String, YamlValue>) -> YamlValue {
+    let mut providers_map = Mapping::new();
+    for (route_key, provider_val) in managed_providers {
+        providers_map.insert(yaml_key(route_key), provider_val.clone());
+    }
+    let mut config_map = Mapping::new();
+    config_map.insert(yaml_key("providers"), YamlValue::Mapping(providers_map));
+
+    let mut plugin_entry = Mapping::new();
+    plugin_entry.insert(yaml_key("id"), yaml_key(DSH_PROVIDER_PLUGIN_ID));
+    plugin_entry.insert(yaml_key("name"), yaml_key(DSH_PROVIDER_PLUGIN_REL_NAME));
+    plugin_entry.insert(yaml_key("config"), YamlValue::Mapping(config_map));
+
+    let mut patch_map = Mapping::new();
+    patch_map.insert(
+        yaml_key("insert"),
+        YamlValue::Sequence(vec![YamlValue::Mapping(plugin_entry)]),
+    );
+    YamlValue::Mapping(patch_map)
+}
+
 fn update_profile_patch_file(
     path: &Path,
     managed_providers: &BTreeMap<String, YamlValue>,
@@ -541,93 +667,15 @@ fn update_profile_patch_file(
         return Ok(false);
     }
     let mut seq = read_patch_sequence(path)?;
-    let existing_idx = seq.iter().position(|e| entry_id(e) == Some(DSH_PI_AI_ID));
+    let mutated_legacy = remove_legacy_cc_use_routes(&mut seq);
+    let removed_plugin_entry = remove_managed_plugin_inserts(&mut seq);
 
     if managed_providers.is_empty() {
-        let has_managed = existing_idx
-            .and_then(|idx| seq[idx].as_mapping())
-            .and_then(|m| m.get(yaml_key("config")))
-            .and_then(YamlValue::as_mapping)
-            .and_then(|m| m.get(yaml_key("providers")))
-            .and_then(YamlValue::as_mapping)
-            .is_some_and(|providers| {
-                providers
-                    .keys()
-                    .filter_map(YamlValue::as_str)
-                    .any(|k| k.starts_with(MANAGED_ROUTE_PREFIX))
-            });
-        if !has_managed {
+        if !mutated_legacy && !removed_plugin_entry {
             return Ok(false);
         }
-    }
-
-    let mut entry_map = match existing_idx {
-        Some(idx) => match seq[idx].clone() {
-            YamlValue::Mapping(m) => m,
-            _ => {
-                return Err(format!(
-                    "Expected mapping for '{}' entry in {}",
-                    DSH_PI_AI_ID,
-                    path.display()
-                ))
-            }
-        },
-        None => {
-            let mut m = Mapping::new();
-            m.insert(yaml_key("id"), yaml_key(DSH_PI_AI_ID));
-            m.insert(yaml_key("name"), yaml_key(DSH_PI_AI_NAME));
-            m
-        }
-    };
-
-    let config_key = yaml_key("config");
-    let mut config_map = match entry_map.remove(&config_key) {
-        Some(YamlValue::Mapping(m)) => m,
-        Some(YamlValue::Null) | None => Mapping::new(),
-        Some(_) => {
-            return Err(format!(
-                "Expected 'config' mapping in '{}' of {}",
-                DSH_PI_AI_ID,
-                path.display()
-            ))
-        }
-    };
-
-    let providers_key = yaml_key("providers");
-    let mut providers_map = match config_map.remove(&providers_key) {
-        Some(YamlValue::Mapping(m)) => m,
-        Some(YamlValue::Null) | None => Mapping::new(),
-        Some(_) => {
-            return Err(format!(
-                "Expected 'config.providers' mapping in '{}' of {}",
-                DSH_PI_AI_ID,
-                path.display()
-            ))
-        }
-    };
-
-    let stale_keys: Vec<YamlValue> = providers_map
-        .keys()
-        .filter(|k| {
-            k.as_str()
-                .is_some_and(|s| s.starts_with(MANAGED_ROUTE_PREFIX))
-        })
-        .cloned()
-        .collect();
-    for key in stale_keys {
-        providers_map.remove(&key);
-    }
-    for (route_key, provider_val) in managed_providers {
-        providers_map.insert(yaml_key(route_key), provider_val.clone());
-    }
-
-    config_map.insert(providers_key, YamlValue::Mapping(providers_map));
-    entry_map.insert(config_key, YamlValue::Mapping(config_map));
-    let next_entry = YamlValue::Mapping(entry_map);
-
-    match existing_idx {
-        Some(idx) => seq[idx] = next_entry,
-        None => seq.push(next_entry),
+    } else {
+        seq.push(build_managed_insert_patch(managed_providers));
     }
 
     let serialized = serde_yaml::to_string(&YamlValue::Sequence(seq))
@@ -652,14 +700,12 @@ pub fn dsh_sync_apply(
         .filter(|p| *p > 0)
         .unwrap_or(12345);
     let models_dev_index = crate::services::models_dev::cached_index_sync();
-    let has_header_plugin = detect_header_plugin(&home);
 
     let mut managed_providers: BTreeMap<String, YamlValue> = BTreeMap::new();
     let mut cred_refs: BTreeMap<String, String> = BTreeMap::new();
     let mut used_route_keys: HashSet<String> = HashSet::new();
     let mut used_cred_refs: HashSet<String> = HashSet::new();
     let mut warnings: Vec<String> = Vec::new();
-    let mut opencode_go_warned = false;
 
     for token in &gateway_tokens {
         let gateway: Gateway = db
@@ -707,15 +753,8 @@ pub fn dsh_sync_apply(
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(&provider.base_url);
-        if !has_header_plugin
-            && !opencode_go_warned
-            && gateway_model_policy::is_opencode_go_upstream(Some(&provider), effective_upstream)
-        {
-            opencode_go_warned = true;
-            warnings.push(
-                "Synced an OpenCode Go gateway without a DSH session-header plugin detected; enable your session header plugin in DSH if dynamic x-opencode-session headers are required.".to_string(),
-            );
-        }
+        let send_session_header =
+            gateway_model_policy::is_opencode_go_upstream(Some(&provider), effective_upstream);
 
         let mut base_slug = slugify(&gateway.display_name, 28);
         if base_slug.is_empty() {
@@ -742,47 +781,30 @@ pub fn dsh_sync_apply(
         }
         cred_refs.insert(cred_key.clone(), gateway.session_token.clone());
 
-        let mut groups: BTreeMap<&'static str, Vec<ClientModel>> = BTreeMap::new();
-        for model in models {
-            let api = infer_wire_protocol(&model);
-            groups.entry(api).or_default().push(model);
+        let mut route_key = format!("{MANAGED_ROUTE_PREFIX}{base_slug}");
+        if !used_route_keys.insert(route_key.clone()) {
+            route_key = format!("{route_key}-{gw_suffix}");
+            used_route_keys.insert(route_key.clone());
         }
-
-        let multi_proto = groups.len() > 1;
-        for (api, group_models) in groups {
-            let mut route_key = if multi_proto {
-                format!(
-                    "{}{}-{}",
-                    MANAGED_ROUTE_PREFIX,
-                    base_slug,
-                    protocol_short_suffix(api)
-                )
-            } else {
-                format!("{}{}", MANAGED_ROUTE_PREFIX, base_slug)
-            };
-            if !used_route_keys.insert(route_key.clone()) {
-                route_key = format!("{route_key}-{gw_suffix}");
-                used_route_keys.insert(route_key.clone());
-            }
-            let display_name = if multi_proto {
-                format!("{} ({})", gateway.display_name, protocol_short_suffix(api))
-            } else {
-                gateway.display_name.clone()
-            };
-            let base_url = dsh_base_url(api, proxy_port);
-            managed_providers.insert(
-                route_key,
-                build_dsh_provider_yaml(&display_name, &cred_key, api, &base_url, &group_models),
-            );
-        }
+        managed_providers.insert(
+            route_key,
+            build_dsh_provider_yaml(
+                &gateway.display_name,
+                &cred_key,
+                send_session_header,
+                &models,
+                proxy_port,
+            ),
+        );
     }
 
     if is_shadowed_by_home_patch(&home) {
         warnings.push(
-            "~/.dsh/cordis.patch.yml overrides llm-pi-ai; remove the home-level llm-pi-ai config if DSH ignores profile routes.".to_string(),
+            "~/.dsh/cordis.patch.yml overrides or disables cc-use-provider; remove the home-level cc-use-provider entry if DSH ignores synced routes.".to_string(),
         );
     }
 
+    write_plugin_file(&home)?;
     update_credentials_file(&home, &cred_refs)?;
     let targets = target_profile_entries(&home, profile_names.as_deref());
     let mut written_profiles = Vec::new();
@@ -811,6 +833,13 @@ pub fn dsh_sync_remove(profile_names: Option<Vec<String>>) -> Result<DshSyncResu
         if update_profile_patch_file(&path, &empty_providers)? {
             written_profiles.push(name);
         }
+    }
+    let any_routes_left = target_profile_entries(&home, None)
+        .into_iter()
+        .any(|(_, path)| path.exists() && !synced_routes_in_patch(&path).is_empty());
+    if !any_routes_left {
+        let plugin_path = home.join(DSH_PROVIDER_PLUGIN_FILENAME);
+        let _ = fs::remove_file(plugin_path);
     }
     Ok(DshSyncResult {
         written_profiles,
@@ -887,24 +916,44 @@ mod tests {
             build_dsh_provider_yaml(
                 "Work",
                 "CC_USE_GW_WORK_API_KEY",
-                "anthropic-messages",
-                "http://127.0.0.1:12345",
-                &[ClientModel {
-                    id: "claude-sonnet-4-6".into(),
-                    display_name: "Claude Sonnet 4.6".into(),
-                    context_window: Some(1_000_000),
-                    max_output_tokens: Some(64_000),
-                    supports_image: Some(true),
-                    supports_reasoning: Some(true),
-                    reasoning_efforts: Some(vec!["low".into(), "high".into()]),
-                    api: Some("anthropic-messages".into()),
-                }],
+                true,
+                &[
+                    ClientModel {
+                        id: "claude-sonnet-4-6".into(),
+                        display_name: "Claude Sonnet 4.6".into(),
+                        context_window: Some(1_000_000),
+                        max_output_tokens: Some(64_000),
+                        supports_image: Some(true),
+                        supports_reasoning: Some(true),
+                        reasoning_efforts: Some(vec!["low".into(), "high".into()]),
+                        api: Some("anthropic-messages".into()),
+                    },
+                    ClientModel {
+                        id: "gpt-5.4".into(),
+                        display_name: "GPT-5.4".into(),
+                        api: Some("openai-responses".into()),
+                        ..Default::default()
+                    },
+                    ClientModel {
+                        id: "deepseek-chat".into(),
+                        display_name: "DeepSeek Chat".into(),
+                        api: Some("openai-completions".into()),
+                        ..Default::default()
+                    },
+                    ClientModel {
+                        id: "gemini-2.5-pro".into(),
+                        display_name: "Gemini 2.5 Pro".into(),
+                        api: Some("google-generative-ai".into()),
+                        ..Default::default()
+                    },
+                ],
+                12345,
             ),
         );
 
         assert!(update_profile_patch_file(&patch_path, &next).unwrap());
         let seq = read_patch_sequence(&patch_path).unwrap();
-        assert_eq!(seq.len(), 2);
+        assert_eq!(seq.len(), 3);
         assert_eq!(entry_id(&seq[0]), Some("agent-default-model"));
         let pi = seq[1].as_mapping().unwrap();
         let providers = pi
@@ -918,7 +967,116 @@ mod tests {
             .unwrap();
         assert!(providers.contains_key(yaml_key("user-custom")));
         assert!(!providers.contains_key(yaml_key("cc-use-old")));
-        assert!(providers.contains_key(yaml_key("cc-use-work")));
+        assert!(!providers.contains_key(yaml_key("cc-use-work")));
+
+        let insert_items = seq[2]
+            .as_mapping()
+            .unwrap()
+            .get(yaml_key("insert"))
+            .unwrap()
+            .as_sequence()
+            .unwrap();
+        assert_eq!(insert_items.len(), 1);
+        let plugin = insert_items[0].as_mapping().unwrap();
+        assert_eq!(
+            plugin.get(yaml_key("id")).and_then(YamlValue::as_str),
+            Some(DSH_PROVIDER_PLUGIN_ID)
+        );
+        assert_eq!(
+            plugin.get(yaml_key("name")).and_then(YamlValue::as_str),
+            Some(DSH_PROVIDER_PLUGIN_REL_NAME)
+        );
+        let work = plugin
+            .get(yaml_key("config"))
+            .unwrap()
+            .as_mapping()
+            .unwrap()
+            .get(yaml_key("providers"))
+            .unwrap()
+            .as_mapping()
+            .unwrap()
+            .get(yaml_key("cc-use-work"))
+            .unwrap()
+            .as_mapping()
+            .unwrap();
+        assert_eq!(
+            work.get(yaml_key("sendSessionHeader"))
+                .and_then(YamlValue::as_bool),
+            Some(true)
+        );
+        assert!(work.get(yaml_key("api")).is_none());
+        assert!(work.get(yaml_key("baseURL")).is_none());
+        let models = work.get(yaml_key("models")).unwrap().as_sequence().unwrap();
+        assert_eq!(models.len(), 4);
+        let model_apis: Vec<(&str, &str)> = models
+            .iter()
+            .map(|m| {
+                let mm = m.as_mapping().unwrap();
+                (
+                    mm.get(yaml_key("api")).and_then(YamlValue::as_str).unwrap(),
+                    mm.get(yaml_key("baseURL"))
+                        .and_then(YamlValue::as_str)
+                        .unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            model_apis,
+            vec![
+                ("anthropic-messages", "http://127.0.0.1:12345"),
+                ("openai-responses", "http://127.0.0.1:12345/v1"),
+                ("openai-completions", "http://127.0.0.1:12345/v1"),
+                ("google-generative-ai", "http://127.0.0.1:12345/v1beta"),
+            ]
+        );
+        assert_eq!(
+            synced_routes_in_patch(&patch_path),
+            vec!["cc-use-work".to_string()]
+        );
+
+        let empty = BTreeMap::new();
+        assert!(update_profile_patch_file(&patch_path, &empty).unwrap());
+        let cleaned = read_patch_sequence(&patch_path).unwrap();
+        assert_eq!(cleaned.len(), 2);
+        assert_eq!(entry_id(&cleaned[0]), Some("agent-default-model"));
+        assert_eq!(entry_id(&cleaned[1]), Some("llm-pi-ai"));
+        assert!(synced_routes_in_patch(&patch_path).is_empty());
+        let remaining_providers = cleaned[1]
+            .as_mapping()
+            .unwrap()
+            .get(yaml_key("config"))
+            .unwrap()
+            .as_mapping()
+            .unwrap()
+            .get(yaml_key("providers"))
+            .unwrap()
+            .as_mapping()
+            .unwrap();
+        assert!(remaining_providers.contains_key(yaml_key("user-custom")));
+    }
+
+    #[test]
+    fn update_credentials_file_writes_version_one_for_dsh_credentials_local() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut refs = BTreeMap::new();
+        refs.insert(
+            "CC_USE_GW_ANYROUTER_API_KEY".to_string(),
+            "gw-test-token".to_string(),
+        );
+        update_credentials_file(dir.path(), &refs).unwrap();
+
+        let cred_path = dir.path().join(".credentials.yaml");
+        let parsed: YamlValue =
+            serde_yaml::from_str(&fs::read_to_string(&cred_path).unwrap()).unwrap();
+        let map = parsed.as_mapping().unwrap();
+        assert_eq!(map.get(yaml_key("version")).and_then(YamlValue::as_u64), Some(1));
+        let stored_refs = map.get(yaml_key("refs")).unwrap().as_mapping().unwrap();
+        assert_eq!(
+            stored_refs
+                .get(yaml_key("CC_USE_GW_ANYROUTER_API_KEY"))
+                .and_then(YamlValue::as_str),
+            Some("gw-test-token")
+        );
     }
 
     #[test]
