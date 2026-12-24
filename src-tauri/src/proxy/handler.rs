@@ -442,7 +442,7 @@ pub async fn proxy_handler(
         }
 
         let (mut parts, body) = req.into_parts();
-        let body_bytes = match axum::body::to_bytes(body, MAX_REQUEST_BODY_BYTES).await {
+        let mut body_bytes = match axum::body::to_bytes(body, MAX_REQUEST_BODY_BYTES).await {
             Ok(b) => b,
             Err(_) => {
                 emit.reject("Failed to read request body");
@@ -457,7 +457,7 @@ pub async fn proxy_handler(
         let is_responses_post = parts.method == axum::http::Method::POST
             && matches!(codex_rest_path, "/responses" | "/responses/compact");
 
-        let custom_route_token = if is_responses_post {
+        let custom_route_match = if is_responses_post {
             let model_name = serde_json::from_slice::<serde_json::Value>(&body_bytes)
                 .ok()
                 .and_then(|v| {
@@ -476,7 +476,10 @@ pub async fn proxy_handler(
                             .flatten()
                             .map(|s| s.trim().to_string())
                             .filter(|s| !s.is_empty());
-                        token.filter(|tok| is_codex_coexist_custom_model(&db, tok, &model))
+                        token.and_then(|tok| {
+                            resolve_codex_coexist_custom_model(&db, &tok, &model)
+                                .map(|resolved| (tok, model, resolved))
+                        })
                     }
                     Err(_) => None,
                 }
@@ -487,10 +490,13 @@ pub async fn proxy_handler(
             None
         };
 
-        if let Some(session_token) = custom_route_token {
+        if let Some((session_token, requested_model, resolved_client_model)) = custom_route_match {
             // Strictly isolate ChatGPT / OpenAI identity headers before routing
             // to a third-party provider in coexist mode.
             strip_chatgpt_identity_headers(&mut parts.headers);
+            if resolved_client_model != requested_model {
+                body_bytes = rewrite_request_model(body_bytes, Some(&resolved_client_model));
+            }
             coexist_session_override = Some(session_token);
             effective_req_path = format!("/v1{}", codex_rest);
             pre_read_body = Some(body_bytes);
@@ -2070,22 +2076,38 @@ fn strip_codex_backend_prefix(req_path: &str) -> Option<&str> {
     }
 }
 
-fn is_codex_coexist_custom_model(db: &Database, session_token: &str, model: &str) -> bool {
+fn resolve_codex_coexist_custom_model(
+    db: &Database,
+    session_token: &str,
+    model: &str,
+) -> Option<String> {
     let target = model.trim();
     if target.is_empty() {
-        return false;
+        return None;
     }
     if let Ok(Some(raw)) =
         db.settings_get_value(crate::shared_runtime::CODEX_COEXIST_MODELS_SETTING_KEY)
     {
-        if let Ok(list) = serde_json::from_str::<Vec<String>>(&raw) {
-            if list.iter().any(|entry| entry.eq_ignore_ascii_case(target)) {
-                return true;
+        if !raw.trim().is_empty() {
+            if let Ok(map) =
+                serde_json::from_str::<std::collections::BTreeMap<String, String>>(&raw)
+            {
+                return map
+                    .iter()
+                    .find(|(exposed, _)| exposed.eq_ignore_ascii_case(target))
+                    .map(|(_, original)| original.clone());
             }
+            if let Ok(list) = serde_json::from_str::<Vec<String>>(&raw) {
+                return list
+                    .iter()
+                    .any(|entry| entry.eq_ignore_ascii_case(target))
+                    .then(|| target.to_string());
+            }
+            return None;
         }
     }
     let Ok(Some(session)) = db.proxy_session_get(session_token) else {
-        return false;
+        return None;
     };
     let raw_aliases = session
         .client_profile_id
@@ -2107,7 +2129,11 @@ fn is_codex_coexist_custom_model(db: &Database, session_token: &str, model: &str
         });
     raw_aliases
         .and_then(|raw| serde_json::from_str::<std::collections::BTreeMap<String, String>>(&raw).ok())
-        .is_some_and(|map| map.keys().any(|k| k.eq_ignore_ascii_case(target)))
+        .and_then(|map| {
+            map.keys()
+                .any(|k| k.eq_ignore_ascii_case(target))
+                .then(|| target.to_string())
+        })
 }
 
 fn strip_chatgpt_identity_headers(headers: &mut HeaderMap) {
@@ -5732,5 +5758,104 @@ mod tests {
         assert!(!headers.contains_key("openai-project"));
         assert!(!headers.contains_key("x-openai-internal-codex-responses-lite"));
         assert!(headers.contains_key("content-type"));
+    }
+
+    #[test]
+    fn resolve_codex_coexist_custom_model_respects_slug_map_without_hijacking_official() {
+        let db = Database::new_in_memory().unwrap();
+        let provider = db
+            .provider_create(
+                &serde_json::from_value::<CreateProviderInput>(serde_json::json!({
+                    "name": "AgentRouter",
+                    "baseUrl": "https://router.example.com/v1"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let key = db
+            .api_key_create(
+                &serde_json::from_value::<CreateApiKeyInput>(serde_json::json!({
+                    "providerId": provider.id,
+                    "value": "sk-test-coexist",
+                    "alias": "Coexist",
+                    "types": ["codex"],
+                    "isActive": true
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let token = "session-coexist-test";
+        db.proxy_session_create(&crate::models::ProxySession {
+            session_token: token.into(),
+            provider_id: provider.id,
+            api_key_id: key.id.clone(),
+            client_profile_id: None,
+            project_id: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            session_kind: "desktop".into(),
+            last_seen_at: "2026-01-01T00:00:00Z".into(),
+            expires_at: None,
+            revoked_at: None,
+            revoked_reason: None,
+            cli_type: Some("codex-app".into()),
+            display_name: None,
+            is_active: true,
+            connection_config: None,
+        })
+        .unwrap();
+
+        // Populate an alias entry for the official name to verify the coexist map blocks fallback.
+        db.settings_set_value(
+            &crate::shared_runtime::model_mapping::alias_table_key(&key.id, "codex"),
+            r#"{"gpt-6.2-astra":"upstream-gpt"}"#,
+        )
+        .unwrap();
+
+        let slug_map = serde_json::json!({
+            "cc-use/gpt-6.2-astra": "gpt-6.2-astra",
+            "deepseek-v4-flash": "deepseek-v4-flash"
+        })
+        .to_string();
+        db.settings_set_value(
+            crate::shared_runtime::CODEX_COEXIST_MODELS_SETTING_KEY,
+            &slug_map,
+        )
+        .unwrap();
+
+        assert_eq!(
+            super::resolve_codex_coexist_custom_model(&db, token, "gpt-6.2-astra"),
+            None
+        );
+        assert_eq!(
+            super::resolve_codex_coexist_custom_model(&db, token, "cc-use/gpt-6.2-astra"),
+            Some("gpt-6.2-astra".to_string())
+        );
+        assert_eq!(
+            super::resolve_codex_coexist_custom_model(&db, token, "CC-USE/GPT-6.2-ASTRA"),
+            Some("gpt-6.2-astra".to_string())
+        );
+        assert_eq!(
+            super::resolve_codex_coexist_custom_model(&db, token, "deepseek-v4-flash"),
+            Some("deepseek-v4-flash".to_string())
+        );
+    }
+
+    #[test]
+    fn resolve_codex_coexist_custom_model_supports_legacy_list_format() {
+        let db = Database::new_in_memory().unwrap();
+        db.settings_set_value(
+            crate::shared_runtime::CODEX_COEXIST_MODELS_SETTING_KEY,
+            r#"["deepseek-v4-flash","custom-x"]"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            super::resolve_codex_coexist_custom_model(&db, "session-missing", "deepseek-v4-flash"),
+            Some("deepseek-v4-flash".to_string())
+        );
+        assert_eq!(
+            super::resolve_codex_coexist_custom_model(&db, "session-missing", "gpt-6.2-astra"),
+            None
+        );
     }
 }

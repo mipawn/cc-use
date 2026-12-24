@@ -53,6 +53,7 @@ const OVERWRITTEN_TOP_LEVEL_KEYS: &[&str] = &[
 
 const DEPRECATED_TOP_LEVEL_KEY: &str = "disable_response_storage";
 pub const CODEX_COEXIST_BACKEND_PATH: &str = "/backend-api/codex";
+const CODEX_COEXIST_COLLISION_PREFIX: &str = "cc-use/";
 
 const CC_USE_PROVIDER_KEY: &str = "cc-use";
 /// 默认钉死的 Codex 模型(Codex Desktop 当前主力模型)。
@@ -102,12 +103,53 @@ pub(crate) fn read_official_codex_models(codex_dir: &Path) -> Vec<serde_json::Va
     Vec::new()
 }
 
+pub(crate) struct CoexistCatalogBuild {
+    pub merged_catalog_json: String,
+    /// Maps exposed Codex coexist slug -> original client model ID.
+    pub model_slug_map: std::collections::BTreeMap<String, String>,
+}
+
+fn disambiguate_coexist_slug(original_slug: &str, used_slugs: &HashSet<String>) -> String {
+    let base = format!("{CODEX_COEXIST_COLLISION_PREFIX}{original_slug}");
+    if !used_slugs.contains(&base.to_ascii_lowercase()) {
+        return base;
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base}-{suffix}");
+        if !used_slugs.contains(&candidate.to_ascii_lowercase()) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+fn disambiguate_coexist_display_name(
+    original_display: &str,
+    original_slug: &str,
+    provider_name: &str,
+) -> String {
+    let base = if original_display.trim().is_empty() {
+        original_slug
+    } else {
+        original_display.trim()
+    };
+    let tag = provider_name.trim();
+    if !tag.is_empty() && !base.to_ascii_lowercase().contains(&tag.to_ascii_lowercase()) {
+        format!("{base} ({tag})")
+    } else {
+        format!("{base} (cc-use)")
+    }
+}
+
 /// Merge official Codex models with custom provider models so both appear in the
-/// Codex Desktop picker simultaneously. Custom slugs win on case-insensitive collision.
-pub(crate) fn build_coexist_codex_catalog(
+/// Codex Desktop picker simultaneously. Official models are never dropped;
+/// colliding custom models are disambiguated with a `cc-use/` slug prefix.
+pub(crate) fn build_coexist_codex_catalog_with_provider(
     official_models: Vec<serde_json::Value>,
     custom_catalog_json: &str,
-) -> Result<String, String> {
+    provider_name: &str,
+) -> Result<CoexistCatalogBuild, String> {
     let custom_catalog: serde_json::Value =
         serde_json::from_str(custom_catalog_json).map_err(|error| error.to_string())?;
     let custom_models = custom_catalog["models"]
@@ -115,18 +157,10 @@ pub(crate) fn build_coexist_codex_catalog(
         .cloned()
         .unwrap_or_default();
 
-    let custom_slugs: HashSet<String> = custom_models
+    let mut merged: Vec<serde_json::Value> = official_models;
+    let mut used_slugs: HashSet<String> = merged
         .iter()
         .filter_map(|entry| entry["slug"].as_str().map(|s| s.to_ascii_lowercase()))
-        .collect();
-
-    let mut merged: Vec<serde_json::Value> = official_models
-        .into_iter()
-        .filter(|entry| {
-            entry["slug"]
-                .as_str()
-                .is_none_or(|slug| !custom_slugs.contains(&slug.to_ascii_lowercase()))
-        })
         .collect();
 
     let max_official_priority = merged
@@ -136,14 +170,50 @@ pub(crate) fn build_coexist_codex_catalog(
         .max()
         .unwrap_or(10);
 
+    let mut model_slug_map = std::collections::BTreeMap::new();
     for (idx, mut model) in custom_models.into_iter().enumerate() {
+        let original_slug = model["slug"]
+            .as_str()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        if original_slug.is_empty() {
+            continue;
+        }
+        let exposed_slug = if used_slugs.contains(&original_slug.to_ascii_lowercase()) {
+            let slug = disambiguate_coexist_slug(&original_slug, &used_slugs);
+            let orig_display = model["display_name"].as_str().unwrap_or(&original_slug);
+            let next_display =
+                disambiguate_coexist_display_name(orig_display, &original_slug, provider_name);
+            model["slug"] = serde_json::json!(slug);
+            model["display_name"] = serde_json::json!(next_display);
+            slug
+        } else {
+            original_slug.clone()
+        };
+        used_slugs.insert(exposed_slug.to_ascii_lowercase());
+        model_slug_map.insert(exposed_slug, original_slug);
         model["visibility"] = serde_json::json!("list");
         model["priority"] = serde_json::json!(max_official_priority + 1 + idx as i64);
         merged.push(model);
     }
 
-    serde_json::to_string_pretty(&serde_json::json!({ "models": merged }))
-        .map_err(|error| format!("生成 Codex 合并模型目录失败: {}", error))
+    let merged_catalog_json =
+        serde_json::to_string_pretty(&serde_json::json!({ "models": merged }))
+            .map_err(|error| format!("生成 Codex 合并模型目录失败: {}", error))?;
+    Ok(CoexistCatalogBuild {
+        merged_catalog_json,
+        model_slug_map,
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn build_coexist_codex_catalog(
+    official_models: Vec<serde_json::Value>,
+    custom_catalog_json: &str,
+) -> Result<String, String> {
+    build_coexist_codex_catalog_with_provider(official_models, custom_catalog_json, "")
+        .map(|built| built.merged_catalog_json)
 }
 
 fn catalog_contains_model(catalog_json: &str, model: &str) -> bool {
@@ -1559,16 +1629,31 @@ pub async fn codex_config_apply_with_profile_inner(
         _ => CodexAccessMode::Coexist,
     };
 
-    let coexist_models_json = serde_json::to_string(&model_ids)
-        .map_err(|_| "Cannot encode Codex model list.".to_string())?;
-
     match mode {
         CodexAccessMode::Coexist => {
             let official_models = mgr
                 .codex_dir()
                 .map(read_official_codex_models)
                 .unwrap_or_default();
-            let merged_catalog = build_coexist_codex_catalog(official_models, &catalog)?;
+            let coexist = build_coexist_codex_catalog_with_provider(
+                official_models,
+                &catalog,
+                &provider.name,
+            )?;
+            let coexist_models_json = serde_json::to_string(&coexist.model_slug_map)
+                .map_err(|_| "Cannot encode Codex model routing map.".to_string())?;
+            let effective_default_model = coexist
+                .model_slug_map
+                .iter()
+                .find(|(_, orig)| *orig == &codex_model)
+                .or_else(|| {
+                    coexist
+                        .model_slug_map
+                        .iter()
+                        .find(|(_, orig)| orig.eq_ignore_ascii_case(&codex_model))
+                })
+                .map(|(exposed, _)| exposed.clone())
+                .unwrap_or_else(|| codex_model.clone());
             desktop_connection::apply_with_config_and_profile(
                 &db,
                 DesktopClientKind::Codex,
@@ -1582,32 +1667,44 @@ pub async fn codex_config_apply_with_profile_inner(
                     db.settings_set_value(CODEX_COEXIST_MODELS_SETTING_KEY, &coexist_models_json)
                         .map_err(|_| "Cannot save Codex model routing list.".to_string())?;
                     if !mgr
-                        .matches_coexist_catalog(port, &merged_catalog)
+                        .matches_coexist_catalog(port, &coexist.merged_catalog_json)
                         .map_err(|_| {
                             "Cannot compare Codex configuration. Check the config file and retry."
                                 .to_string()
                         })?
                     {
-                        mgr.apply_coexist(port, Some(&codex_model), &merged_catalog)
-                            .map_err(|_| {
-                                "Cannot write Codex configuration or model catalog. Check file access and retry.".to_string()
-                            })?;
+                        mgr.apply_coexist(
+                            port,
+                            Some(&effective_default_model),
+                            &coexist.merged_catalog_json,
+                        )
+                        .map_err(|_| {
+                            "Cannot write Codex configuration or model catalog. Check file access and retry.".to_string()
+                        })?;
                     }
                     Ok(())
                 },
             )
         }
-        CodexAccessMode::Takeover => codex_apply_with_catalog_and_models(
-            &db,
-            &mgr,
-            &provider_id,
-            &api_key_id,
-            client_profile_id.as_deref(),
-            &codex_model,
-            &catalog,
-            model_ids.len(),
-            Some(&coexist_models_json),
-        ),
+        CodexAccessMode::Takeover => {
+            let identity_map: std::collections::BTreeMap<String, String> = model_ids
+                .iter()
+                .map(|id| (id.clone(), id.clone()))
+                .collect();
+            let coexist_models_json = serde_json::to_string(&identity_map)
+                .map_err(|_| "Cannot encode Codex model routing map.".to_string())?;
+            codex_apply_with_catalog_and_models(
+                &db,
+                &mgr,
+                &provider_id,
+                &api_key_id,
+                client_profile_id.as_deref(),
+                &codex_model,
+                &catalog,
+                model_ids.len(),
+                Some(&coexist_models_json),
+            )
+        }
     }
 }
 
@@ -2187,6 +2284,70 @@ experimental_bearer_token = "session-old"
         let restored = fs::read_to_string(&manager.config_path).unwrap();
         assert!(!restored.contains("openai_base_url"));
         assert!(restored.contains("model = \"gpt-6.3-astra\""));
+    }
+
+    #[test]
+    fn test_coexist_disambiguates_colliding_models_without_dropping_official() {
+        let official = vec![
+            serde_json::json!({
+                "slug": "gpt-6.2-astra",
+                "display_name": "GPT-6.2-Astra",
+                "visibility": "list",
+                "priority": 1
+            }),
+            serde_json::json!({
+                "slug": "gpt-6.3-astra",
+                "display_name": "GPT-6.3-Astra",
+                "visibility": "list",
+                "priority": 2
+            }),
+        ];
+        let custom = build_codex_model_catalog(
+            "AgentRouter",
+            &[
+                "gpt-6.2-astra".into(),
+                "GPT-6.3-Astra".into(),
+                "deepseek-v4-flash".into(),
+            ],
+        )
+        .unwrap();
+
+        let built =
+            build_coexist_codex_catalog_with_provider(official, &custom, "AgentRouter").unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&built.merged_catalog_json).unwrap();
+        let models = parsed["models"].as_array().unwrap();
+        assert_eq!(models.len(), 5);
+        assert_eq!(models[0]["slug"], "gpt-6.2-astra");
+        assert_eq!(models[0]["display_name"], "GPT-6.2-Astra");
+        assert_eq!(models[1]["slug"], "gpt-6.3-astra");
+        assert_eq!(models[1]["display_name"], "GPT-6.3-Astra");
+
+        assert_eq!(models[2]["slug"], "cc-use/gpt-6.2-astra");
+        assert!(models[2]["display_name"]
+            .as_str()
+            .unwrap()
+            .contains("AgentRouter"));
+        assert_eq!(models[3]["slug"], "cc-use/GPT-6.3-Astra");
+        assert!(models[3]["display_name"]
+            .as_str()
+            .unwrap()
+            .contains("AgentRouter"));
+        assert_eq!(models[4]["slug"], "deepseek-v4-flash");
+        assert_eq!(models[4]["display_name"], "DeepSeek V4 Flash");
+
+        assert_eq!(
+            built.model_slug_map.get("cc-use/gpt-6.2-astra").map(String::as_str),
+            Some("gpt-6.2-astra")
+        );
+        assert_eq!(
+            built.model_slug_map.get("cc-use/GPT-6.3-Astra").map(String::as_str),
+            Some("GPT-6.3-Astra")
+        );
+        assert_eq!(
+            built.model_slug_map.get("deepseek-v4-flash").map(String::as_str),
+            Some("deepseek-v4-flash")
+        );
+        assert!(!built.model_slug_map.contains_key("gpt-6.2-astra"));
     }
 
     #[test]
