@@ -893,3 +893,43 @@ async fn management_routes_treat_missing_connect_info_as_trusted_in_process() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn management_routes_never_emit_cors_headers() {
+    let app = app();
+    let get_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/_management/health")
+                .header("x-cc-use-management-token", "mgmt-test")
+                .header("origin", "https://evil.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_resp.status(), StatusCode::OK);
+    assert!(get_resp
+        .headers()
+        .get("access-control-allow-origin")
+        .is_none());
+
+    let preflight_resp = app
+        .oneshot(
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/_management/health")
+                .header("origin", "https://evil.example")
+                .header("access-control-request-method", "GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(preflight_resp
+        .headers()
+        .get("access-control-allow-origin")
+        .is_none());
+}

@@ -19,6 +19,7 @@ pub const PRESET_OPENCODE_GO: &str = "opencode-go";
 pub const PRESET_DEEPSEEK: &str = "deepseek";
 pub const PRESET_NEWAPI: &str = "newapi";
 pub const PRESET_COMMAND_CODE: &str = "command-code";
+pub const PRESET_BILIBILI_TRANSLATE: &str = "bilibili-translate";
 
 /// Bind built-in presets with known upstream catalogs to their `models.dev` provider ID.
 pub fn models_dev_provider_id_for_preset(preset_id: &str) -> Option<&'static str> {
@@ -301,6 +302,30 @@ fn command_code_preset() -> ProviderPreset {
     }
 }
 
+/// Bilibili Index-Translate: public OpenAI-compatible translation endpoint.
+/// No API key is required upstream; requests go through the gateway so browser
+/// extensions do not trigger the upstream's Chrome extension Origin block.
+fn bilibili_translate_preset() -> ProviderPreset {
+    ProviderPreset {
+        id: PRESET_BILIBILI_TRANSLATE.to_string(),
+        default_name: "Bilibili Translate".to_string(),
+        base_url: "https://index-translate.bilibili.com/v1".to_string(),
+        icon: "bilibili".to_string(),
+        query_scope: query_schemes::SCOPE_KEY.to_string(),
+        requires_site_address: false,
+        needs_account_credential: false,
+        wallet_balance_type: "none".to_string(),
+        wallet_balance_url: None,
+        wallet_balance_headers: None,
+        wallet_balance_script: None,
+        usage_type: "none".to_string(),
+        usage_url: None,
+        usage_headers: None,
+        request_adapter: ADAPTER_NONE.to_string(),
+        default_key_config: DefaultKeyConfig::with_clients(&["claude_code"], serde_json::json!({})),
+    }
+}
+
 /// Blank template: nothing pre-filled, no capability assumed.
 fn custom_preset() -> ProviderPreset {
     ProviderPreset {
@@ -331,6 +356,7 @@ pub fn provider_presets() -> Vec<ProviderPreset> {
         newapi_preset(),
         opencode_go_preset(),
         command_code_preset(),
+        bilibili_translate_preset(),
     ]
 }
 
@@ -451,7 +477,8 @@ mod tests {
                 PRESET_DEEPSEEK,
                 PRESET_NEWAPI,
                 PRESET_OPENCODE_GO,
-                PRESET_COMMAND_CODE
+                PRESET_COMMAND_CODE,
+                PRESET_BILIBILI_TRANSLATE
             ]
         );
 
@@ -774,6 +801,7 @@ mod tests {
                 PRESET_NEWAPI,
                 PRESET_OPENCODE_GO,
                 PRESET_COMMAND_CODE,
+                PRESET_BILIBILI_TRANSLATE,
             ]
         );
     }
@@ -799,10 +827,33 @@ mod tests {
     }
 
     #[test]
+    fn bilibili_translate_preset_carries_the_public_v1_endpoint_and_icon() {
+        let preset = provider_preset(PRESET_BILIBILI_TRANSLATE).expect("bilibili translate preset");
+        assert_eq!(preset.id, "bilibili-translate");
+        assert_eq!(preset.default_name, "Bilibili Translate");
+        assert_eq!(preset.base_url, "https://index-translate.bilibili.com/v1");
+        assert_eq!(preset.icon, "bilibili");
+        assert_eq!(preset.query_scope, query_schemes::SCOPE_KEY);
+        assert!(!preset.requires_site_address);
+        assert!(!preset.needs_account_credential);
+        assert_eq!(preset.request_adapter, ADAPTER_NONE);
+
+        let merged = apply_preset_defaults(blank_input(Some(PRESET_BILIBILI_TRANSLATE)));
+        assert_eq!(merged.name, "Bilibili Translate");
+        assert_eq!(merged.base_url, "https://index-translate.bilibili.com/v1");
+        assert_eq!(merged.icon.as_deref(), Some("bilibili"));
+        assert_eq!(
+            merged.default_key_config.expect("defaults filled in").types,
+            vec!["claude_code".to_string()]
+        );
+    }
+
+    #[test]
     fn every_preset_uses_the_key_query_scope() {
         for origin in [
             Some(PRESET_OPENCODE_GO),
             Some(PRESET_COMMAND_CODE),
+            Some(PRESET_BILIBILI_TRANSLATE),
             Some(PRESET_CUSTOM),
             Some(PRESET_DEEPSEEK),
             Some(PRESET_NEWAPI),
@@ -949,6 +1000,10 @@ mod models_dev_binding_tests {
         assert_eq!(
             models_dev_provider_id_for_preset(PRESET_COMMAND_CODE),
             Some("commandcode")
+        );
+        assert_eq!(
+            models_dev_provider_id_for_preset(PRESET_BILIBILI_TRANSLATE),
+            None
         );
         assert_eq!(models_dev_provider_id_for_preset(PRESET_NEWAPI), None);
         assert_eq!(models_dev_provider_id_for_preset(PRESET_CUSTOM), None);

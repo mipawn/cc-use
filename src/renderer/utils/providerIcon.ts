@@ -2,6 +2,7 @@ import claudeIcon from '../assets/provider-icons/claude.svg'
 import openaiIcon from '../assets/provider-icons/openai.svg'
 import deepseekIcon from '../assets/provider-icons/deepseek.svg'
 import newapiIcon from '../assets/provider-icons/newapi.svg'
+import bilibiliIcon from '../assets/provider-icons/bilibili.svg'
 
 /**
  * Every icon a stored `providers.icon` value can name, and where it lives.
@@ -18,6 +19,7 @@ const ICON_SOURCES: Record<string, string> = {
   openai: openaiIcon,
   deepseek: deepseekIcon,
   newapi: newapiIcon,
+  bilibili: bilibiliIcon,
 }
 
 /** The marks a user can choose in the editor, in display order. */
@@ -26,6 +28,7 @@ export const PROVIDER_ICON_CHOICES: { key: string; label: string; src: string }[
   { key: 'openai', label: 'OpenAI', src: openaiIcon },
   { key: 'deepseek', label: 'DeepSeek', src: deepseekIcon },
   { key: 'newapi', label: 'NewAPI', src: newapiIcon },
+  { key: 'bilibili', label: 'Bilibili', src: bilibiliIcon },
 ]
 
 /** The same library identity for filenames and legacy absolute/file paths. */

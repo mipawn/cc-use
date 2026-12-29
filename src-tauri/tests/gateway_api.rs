@@ -2499,3 +2499,227 @@ async fn gateway_default_passthrough_allows_unlisted_models_while_discovery_foll
 
     remove_temp_db(&path);
 }
+
+#[tokio::test]
+async fn gateway_cors_preflight_allows_browser_extension_without_auth() {
+    let (db, path) = open_temp_db();
+    let state = build_proxy_state(db);
+    let req = Request::builder()
+        .method("OPTIONS")
+        .uri("/v1/chat/completions")
+        .header("origin", "chrome-extension://abcdefghijklmnop")
+        .header("access-control-request-method", "POST")
+        .header(
+            "access-control-request-headers",
+            "authorization, content-type",
+        )
+        .header("access-control-request-private-network", "true")
+        .body(Body::empty())
+        .unwrap();
+
+    let resp = proxy_handler(AxumState(state), req)
+        .await
+        .expect("preflight must succeed without auth");
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        resp.headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("*")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("access-control-allow-headers")
+            .and_then(|v| v.to_str().ok()),
+        Some("authorization, content-type")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("access-control-allow-private-network")
+            .and_then(|v| v.to_str().ok()),
+        Some("true")
+    );
+    assert!(resp
+        .headers()
+        .get("access-control-allow-credentials")
+        .is_none());
+
+    remove_temp_db(&path);
+}
+
+#[tokio::test]
+async fn gateway_strips_browser_headers_upstream_and_deduplicates_cors_response() {
+    let seen_headers = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let capture = seen_headers.clone();
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |req: Request<Body>| {
+            let capture = capture.clone();
+            async move {
+                let pairs = req
+                    .headers()
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        Some((k.as_str().to_string(), v.to_str().ok()?.to_string()))
+                    })
+                    .collect::<Vec<_>>();
+                *capture.lock().unwrap() = pairs;
+                axum::http::Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "application/json")
+                    .header("access-control-allow-origin", "https://stale.example")
+                    .header("access-control-allow-credentials", "true")
+                    .body(Body::from(r#"{"choices":[]}"#))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+
+    let (db, path) = open_temp_db();
+    let provider = create_provider_at(&db, &format!("http://127.0.0.1:{port}/v1"));
+    let key = create_gateway_key(&db, &provider.id, "not-needed");
+    let cfg = connection_config(None, "none", None);
+    let gateway = gateway_create_inner(&db, "bili", &provider.id, &key.id, Some(&cfg)).unwrap();
+    let state = build_proxy_state(db);
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/chat/completions")
+        .header("authorization", format!("Bearer {}", gateway.session_token))
+        .header("content-type", "application/json")
+        .header("origin", "chrome-extension://abcdefghijklmnop")
+        .header("referer", "https://example.com/")
+        .header("cookie", "sid=private")
+        .header("sec-fetch-mode", "cors")
+        .header("sec-ch-ua", "\"Chromium\";v=\"131\"")
+        .body(Body::from(
+            r#"{"model":"Index-Translate-9B","messages":[]}"#,
+        ))
+        .unwrap();
+
+    let resp = proxy_handler(AxumState(state), req)
+        .await
+        .expect("gateway call should succeed");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let acao_values = resp
+        .headers()
+        .get_all("access-control-allow-origin")
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(acao_values, vec!["*"]);
+    assert!(resp
+        .headers()
+        .get("access-control-allow-credentials")
+        .is_none());
+
+    let seen = seen_headers.lock().unwrap();
+    for forbidden in [
+        "origin",
+        "referer",
+        "cookie",
+        "sec-fetch-mode",
+        "sec-ch-ua",
+        "authorization",
+    ] {
+        assert!(
+            seen.iter().all(|(k, _)| k != forbidden),
+            "upstream must not receive {forbidden}: {seen:?}"
+        );
+    }
+
+    remove_temp_db(&path);
+}
+
+#[tokio::test]
+async fn gateway_cors_applies_to_streaming_and_error_responses_but_skips_non_origin_requests() {
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            axum::http::Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "text/event-stream")
+                .body(Body::from(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\ndata: [DONE]\n\n",
+                ))
+                .unwrap()
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+
+    let (db, path) = open_temp_db();
+    let provider = create_provider_at(&db, &format!("http://127.0.0.1:{port}/v1"));
+    let key = create_gateway_key(&db, &provider.id, "not-needed");
+    let gateway = gateway_create_inner(&db, "sse", &provider.id, &key.id, None).unwrap();
+    let state = build_proxy_state(db);
+
+    // Streaming response with Origin gets CORS header.
+    let sse_req = Request::builder()
+        .method("POST")
+        .uri("/v1/chat/completions")
+        .header("authorization", format!("Bearer {}", gateway.session_token))
+        .header("content-type", "application/json")
+        .header("origin", "chrome-extension://abcdefghijklmnop")
+        .body(Body::from(
+            r#"{"model":"Index-Translate-9B","stream":true}"#,
+        ))
+        .unwrap();
+    let sse_resp = proxy_handler(AxumState(state.clone()), sse_req)
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    assert_eq!(
+        sse_resp
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("*")
+    );
+
+    // Error response (missing auth) with Origin also gets CORS header.
+    let err_req = Request::builder()
+        .method("POST")
+        .uri("/v1/chat/completions")
+        .header("origin", "chrome-extension://abcdefghijklmnop")
+        .body(Body::from("{}"))
+        .unwrap();
+    let err_resp = proxy_handler(AxumState(state.clone()), err_req)
+        .await
+        .unwrap_err();
+    assert_eq!(err_resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        err_resp
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("*")
+    );
+
+    // Request without Origin gets no CORS header.
+    let cli_req = Request::builder()
+        .method("POST")
+        .uri("/v1/chat/completions")
+        .header("authorization", format!("Bearer {}", gateway.session_token))
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"model":"Index-Translate-9B"}"#))
+        .unwrap();
+    let cli_resp = proxy_handler(AxumState(state), cli_req).await.unwrap();
+    assert_eq!(cli_resp.status(), StatusCode::OK);
+    assert!(cli_resp
+        .headers()
+        .get("access-control-allow-origin")
+        .is_none());
+
+    remove_temp_db(&path);
+}

@@ -34,8 +34,8 @@ pub use provider_presets::{
     apply_preset_defaults, default_preset_id, default_query_scope_string,
     is_supported_request_adapter, normalize_request_adapter, parse_default_key_config,
     provider_preset, provider_presets, query_scope_for_preset, serialize_default_key_config,
-    DefaultKeyConfig, ProviderPreset, ADAPTER_NONE, PRESET_COMMAND_CODE, PRESET_CUSTOM,
-    PRESET_DEEPSEEK, PRESET_NEWAPI, PRESET_OPENCODE_GO,
+    DefaultKeyConfig, ProviderPreset, ADAPTER_NONE, PRESET_BILIBILI_TRANSLATE, PRESET_COMMAND_CODE,
+    PRESET_CUSTOM, PRESET_DEEPSEEK, PRESET_NEWAPI, PRESET_OPENCODE_GO,
 };
 pub use query_schemes::{
     account_schemes, account_target_urls, effective_query_config, key_schemes, legacy_query_config,

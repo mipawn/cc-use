@@ -672,6 +672,7 @@ export default {
       newapi: 'New API',
       'opencode-go': 'OpenCode',
       'command-code': 'Command Code',
+      'bilibili-translate': 'B 站翻译',
     },
     accountQuery: '账户余额与用量',
     accountQuerySection: '账户余额与用量',

@@ -705,6 +705,7 @@ export default {
       newapi: 'New API',
       'opencode-go': 'OpenCode',
       'command-code': 'Command Code',
+      'bilibili-translate': 'Bilibili Translate',
     },
     accountQuery: 'Account balance and usage',
     accountQuerySection: 'Account balance and usage',

@@ -332,12 +332,20 @@ async fn load_catalog(
                     | "proxy-authenticate"
                     | "te"
                     | "trailer"
+                    | "origin"
+                    | "referer"
+                    | "cookie"
+                    | "access-control-request-method"
+                    | "access-control-request-headers"
+                    | "access-control-request-private-network"
                     | "x-request-id"
                     | "x-client-request-id"
                     | "traceparent"
                     | "tracestate"
                     | "baggage"
-            ) {
+            ) || name.as_str().starts_with("sec-fetch-")
+                || name.as_str().starts_with("sec-ch-ua")
+            {
                 return None;
             }
             Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))

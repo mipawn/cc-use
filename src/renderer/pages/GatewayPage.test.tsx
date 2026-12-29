@@ -889,3 +889,76 @@ it('keeps the page usable when LAN discovery fails and retries inline', async ()
   expect(mocks.lanAddresses).toHaveBeenCalledTimes(2)
   expect(container.textContent).toContain('http://192.168.1.10:22345')
 })
+
+it('defaults authScheme to none for bilibili-translate on create without overriding manual or edit choices', async () => {
+  const biliProvider = {
+    id: 'provider-bili',
+    name: 'Bilibili Translate',
+    baseUrl: 'https://index-translate.bilibili.com/v1',
+    presetId: 'bilibili-translate',
+    requestHeaders: null,
+    isActive: true,
+  } as unknown as Provider
+  const biliKey = {
+    id: 'key-bili',
+    providerId: 'provider-bili',
+    alias: 'placeholder',
+    value: 'not-needed',
+    isActive: true,
+    isExhausted: false,
+  } as unknown as ApiKey
+
+  mocks.providerList.mockResolvedValue([provider, relayProvider, biliProvider])
+  mocks.apiKeyList.mockImplementation(async (providerId: string) => {
+    if (providerId === 'provider-1') return [apiKey]
+    if (providerId === 'provider-bili') return [biliKey]
+    return [relayKey]
+  })
+  mocks.list.mockResolvedValue([gateway])
+  await renderPage()
+
+  // Fresh create selecting bilibili-translate defaults authScheme to none.
+  await openCreate()
+  await fill(input('#gateway-name', modalBody()), 'Bili Route')
+  await chooseSelect(0, 'Bilibili Translate')
+  await chooseSelect(1, 'placeholder')
+  await saveModal()
+  expect(mocks.create).toHaveBeenLastCalledWith('Bili Route', 'provider-bili', 'key-bili', {
+    baseUrl: null,
+    authScheme: 'none',
+    userAgent: null,
+    strictModelCatalog: false,
+  })
+
+  // Manual authScheme selection is preserved when switching to bilibili-translate.
+  await openCreate()
+  await fill(input('#gateway-name', modalBody()), 'Manual Auth')
+  await click(modalBody().querySelector('.ant-collapse-header'))
+  await chooseSelect(2, 'gateway.authBearer')
+  await chooseSelect(0, 'Bilibili Translate')
+  await chooseSelect(1, 'placeholder')
+  await saveModal()
+  expect(mocks.create).toHaveBeenLastCalledWith('Manual Auth', 'provider-bili', 'key-bili', {
+    baseUrl: null,
+    authScheme: 'bearer',
+    userAgent: null,
+    strictModelCatalog: false,
+  })
+
+  // Editing an existing gateway preserves its stored authScheme even when re-binding to bilibili-translate.
+  await openEdit()
+  await chooseSelect(0, 'Bilibili Translate')
+  await chooseSelect(1, 'placeholder')
+  await saveModal()
+  expect(mocks.update).toHaveBeenLastCalledWith(gateway.sessionToken, {
+    name: 'Work',
+    providerId: 'provider-bili',
+    apiKeyId: 'key-bili',
+    connectionConfig: {
+      baseUrl: 'https://gateway.example.com/v1',
+      authScheme: 'x-api-key',
+      userAgent: 'gateway-agent/2.0',
+      strictModelCatalog: false,
+    },
+  })
+})

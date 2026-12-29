@@ -125,6 +125,7 @@ export default function GatewayPage() {
   const lanRevision = useRef(0)
 
   const [advancedOpen, setAdvancedOpen] = useState(false)
+  const authSchemeTouchedRef = useRef(false)
   const {
     catalogs,
     loading: catalogsLoading,
@@ -229,6 +230,7 @@ export default function GatewayPage() {
     setStrictModelCatalog(false)
     setFormError(null)
     setAdvancedOpen(false)
+    authSchemeTouchedRef.current = false
     setModalOpen(true)
   }
 
@@ -243,6 +245,7 @@ export default function GatewayPage() {
     setUserAgent(connection.userAgent?.trim() ?? '')
     setStrictModelCatalog(Boolean(connection.strictModelCatalog))
     setFormError(null)
+    authSchemeTouchedRef.current = true
     setAdvancedOpen(
       connection.authScheme !== 'auto' ||
         Boolean(connection.userAgent?.trim()) ||
@@ -695,9 +698,15 @@ export default function GatewayPage() {
         actionText={t('resources.gatewaySelect')}
         onCancel={() => setRoutePickerOpen(false)}
         onSelect={({ provider, apiKey }) => {
-          // Binding changes never inherit a key's mapping or reset a gateway policy.
+          // Binding changes never inherit a key's mapping or overwrite an edit
+          // or explicit auth choice; only fresh creates default keyless presets to `none`.
           setProviderId(provider.id)
           setApiKeyId(apiKey.id)
+          if (!editing && !authSchemeTouchedRef.current) {
+            setAuthScheme(
+              provider.presetId === 'bilibili-translate' ? 'none' : DEFAULT_CONNECTION.authScheme,
+            )
+          }
           setFormError(null)
         }}
       />
@@ -870,6 +879,7 @@ export default function GatewayPage() {
                             { value: 'none', label: t('gateway.authNone') },
                           ]}
                           onChange={(value: GatewayConnectionConfig['authScheme']) => {
+                            authSchemeTouchedRef.current = true
                             setFormError(null)
                             setAuthScheme(value)
                           }}

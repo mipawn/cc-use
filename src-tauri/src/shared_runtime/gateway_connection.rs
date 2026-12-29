@@ -79,6 +79,9 @@ pub enum GatewayTraffic {
     Forward,
     /// An active catalogue query: there is no inbound User-Agent to prefer.
     ModelDiscovery,
+    /// A WebSocket upgrade handshake; preserves inbound `Origin` for upstreams
+    /// that validate it.
+    WebSocket,
 }
 
 fn normalize_optional(value: Option<&str>) -> Option<String> {
@@ -374,6 +377,40 @@ fn provider_rule_is_reserved(name: &str) -> bool {
         || name.starts_with("sec-websocket-")
 }
 
+/// Browser-originated context and CORS preflight headers that must not leak
+/// upstream on HTTP gateway traffic (e.g. `Origin: chrome-extension://...`
+/// triggers Bilibili's OpenResty 412 block). Deliberately excluded from
+/// `provider_rule_is_reserved` so explicit provider `requestHeaders` still win.
+const BROWSER_CONTEXT_HEADERS: &[&str] = &[
+    "origin",
+    "referer",
+    "cookie",
+    "access-control-request-method",
+    "access-control-request-headers",
+    "access-control-request-private-network",
+];
+
+fn is_browser_context_header_prefix(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("sec-fetch-") || lower.starts_with("sec-ch-ua")
+}
+
+/// Remove inbound browser context headers (`Origin`, `Referer`, `Cookie`,
+/// `Sec-Fetch-*`, `Sec-Ch-Ua*`, `Access-Control-Request-*`).
+pub fn strip_browser_context_headers(headers: &mut HeaderMap) {
+    for name in BROWSER_CONTEXT_HEADERS {
+        headers.remove(*name);
+    }
+    let prefixed: Vec<HeaderName> = headers
+        .keys()
+        .filter(|name| is_browser_context_header_prefix(name.as_str()))
+        .cloned()
+        .collect();
+    for name in prefixed {
+        headers.remove(name);
+    }
+}
+
 /// Build the complete outbound header set for a gateway request.
 ///
 /// Order: filter the inbound request's protected/hop-by-hop headers → merge the
@@ -410,6 +447,9 @@ pub fn build_headers_with_style(
     strip_hop_by_hop_headers(&mut headers);
     for name in PROTECTED_HEADERS {
         headers.remove(*name);
+    }
+    if traffic != GatewayTraffic::WebSocket {
+        strip_browser_context_headers(&mut headers);
     }
 
     for (name, value) in request_headers::parse(provider.request_headers.as_deref()) {
@@ -1105,6 +1145,139 @@ mod tests {
             )
             .unwrap(),
             "https://relay.example.com/proxy/v1beta/models/gemini-2.5-pro:generateContent"
+        );
+    }
+
+    #[test]
+    fn http_gateway_traffic_strips_browser_context_headers() {
+        let provider = provider("https://index-translate.bilibili.com/v1");
+        let connection = GatewayConnection {
+            effective_base_url: "https://index-translate.bilibili.com/v1".to_string(),
+            auth_scheme: GatewayAuthScheme::None,
+            user_agent_override: None,
+            strict_model_catalog: false,
+            api_key_value: "not-needed".to_string(),
+            http_proxy: None,
+        };
+        let mut inbound = HeaderMap::new();
+        inbound.insert(
+            "origin",
+            HeaderValue::from_static("chrome-extension://abcdefghijklmnop"),
+        );
+        inbound.insert("referer", HeaderValue::from_static("https://example.com/"));
+        inbound.insert("cookie", HeaderValue::from_static("sid=secret"));
+        inbound.insert("sec-fetch-mode", HeaderValue::from_static("cors"));
+        inbound.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        inbound.insert("sec-fetch-dest", HeaderValue::from_static("empty"));
+        inbound.insert(
+            "sec-ch-ua",
+            HeaderValue::from_static("\"Chromium\";v=\"131\""),
+        );
+        inbound.insert("sec-ch-ua-mobile", HeaderValue::from_static("?0"));
+        inbound.insert(
+            "access-control-request-method",
+            HeaderValue::from_static("POST"),
+        );
+        inbound.insert(
+            "access-control-request-headers",
+            HeaderValue::from_static("content-type"),
+        );
+        inbound.insert(
+            "access-control-request-private-network",
+            HeaderValue::from_static("true"),
+        );
+        inbound.insert("content-type", HeaderValue::from_static("application/json"));
+
+        for traffic in [GatewayTraffic::Forward, GatewayTraffic::ModelDiscovery] {
+            let headers =
+                build_headers(Some(&inbound), &provider, &connection, traffic, None).unwrap();
+            for dropped in [
+                "origin",
+                "referer",
+                "cookie",
+                "sec-fetch-mode",
+                "sec-fetch-site",
+                "sec-fetch-dest",
+                "sec-ch-ua",
+                "sec-ch-ua-mobile",
+                "access-control-request-method",
+                "access-control-request-headers",
+                "access-control-request-private-network",
+            ] {
+                assert!(
+                    headers.get(dropped).is_none(),
+                    "expected {dropped} to be stripped for {traffic:?}"
+                );
+            }
+            assert_eq!(
+                headers.get("content-type").and_then(|v| v.to_str().ok()),
+                Some("application/json")
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_provider_origin_and_referer_rules_still_apply() {
+        let mut provider = provider("https://relay.example.com/v1");
+        provider.request_headers = Some(
+            r#"{"Origin":"https://allowed.example.com","Referer":"https://allowed.example.com/app"}"#
+                .to_string(),
+        );
+        let connection = GatewayConnection {
+            effective_base_url: "https://relay.example.com/v1".to_string(),
+            auth_scheme: GatewayAuthScheme::Bearer,
+            user_agent_override: None,
+            strict_model_catalog: false,
+            api_key_value: "sk-real".to_string(),
+            http_proxy: None,
+        };
+        let mut inbound = HeaderMap::new();
+        inbound.insert(
+            "origin",
+            HeaderValue::from_static("chrome-extension://abcdefghijklmnop"),
+        );
+        let headers = build_headers(
+            Some(&inbound),
+            &provider,
+            &connection,
+            GatewayTraffic::Forward,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            headers.get("origin").and_then(|v| v.to_str().ok()),
+            Some("https://allowed.example.com")
+        );
+        assert_eq!(
+            headers.get("referer").and_then(|v| v.to_str().ok()),
+            Some("https://allowed.example.com/app")
+        );
+    }
+
+    #[test]
+    fn websocket_gateway_traffic_preserves_inbound_origin() {
+        let provider = provider("https://gateway.example.com/v1");
+        let connection = GatewayConnection {
+            effective_base_url: "https://gateway.example.com/v1".to_string(),
+            auth_scheme: GatewayAuthScheme::Bearer,
+            user_agent_override: None,
+            strict_model_catalog: false,
+            api_key_value: "sk-real".to_string(),
+            http_proxy: None,
+        };
+        let mut inbound = HeaderMap::new();
+        inbound.insert("origin", HeaderValue::from_static("https://desktop.local"));
+        let headers = build_headers(
+            Some(&inbound),
+            &provider,
+            &connection,
+            GatewayTraffic::WebSocket,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            headers.get("origin").and_then(|v| v.to_str().ok()),
+            Some("https://desktop.local")
         );
     }
 }

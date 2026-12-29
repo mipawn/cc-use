@@ -315,8 +315,126 @@ impl Drop for RequestCancellationGuard {
     }
 }
 
-/// Main proxy handler — forwards HTTP requests and WebSocket connections to the upstream provider
+const DEFAULT_CORS_ALLOW_HEADERS: &str = "authorization, content-type, x-api-key, x-goog-api-key, anthropic-version, anthropic-beta, x-session-id";
+const CORS_ALLOW_METHODS: &str = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
+const CORS_MAX_AGE_SECS: &str = "600";
+
+struct CorsRequestMeta {
+    is_preflight: bool,
+    request_headers: Option<String>,
+    request_private_network: bool,
+}
+
+fn extract_cors_meta(req: &Request<Body>) -> Option<CorsRequestMeta> {
+    let origin = req
+        .headers()
+        .get("origin")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    let _ = origin;
+    let is_preflight = req.method() == axum::http::Method::OPTIONS
+        && req.headers().contains_key("access-control-request-method");
+    let request_headers = req
+        .headers()
+        .get("access-control-request-headers")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let request_private_network = req
+        .headers()
+        .get("access-control-request-private-network")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
+    Some(CorsRequestMeta {
+        is_preflight,
+        request_headers,
+        request_private_network,
+    })
+}
+
+fn build_cors_preflight_response(meta: &CorsRequestMeta) -> Response<Body> {
+    let allow_headers = meta
+        .request_headers
+        .as_deref()
+        .and_then(|value| HeaderValue::from_str(value).ok())
+        .unwrap_or_else(|| HeaderValue::from_static(DEFAULT_CORS_ALLOW_HEADERS));
+    let mut response = Response::builder()
+        .status(StatusCode::NO_CONTENT)
+        .header("access-control-allow-origin", "*")
+        .header("access-control-allow-methods", CORS_ALLOW_METHODS)
+        .header("access-control-allow-headers", allow_headers)
+        .header("access-control-max-age", CORS_MAX_AGE_SECS)
+        .header(
+            "vary",
+            "Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
+        );
+    if meta.request_private_network {
+        response = response.header("access-control-allow-private-network", "true");
+    }
+    response
+        .body(Body::empty())
+        .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+fn apply_cors_response_headers(response: &mut Response<Body>, meta: &CorsRequestMeta) {
+    if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+        return;
+    }
+    let headers = response.headers_mut();
+    for name in [
+        "access-control-allow-origin",
+        "access-control-allow-credentials",
+        "access-control-expose-headers",
+        "access-control-allow-private-network",
+    ] {
+        headers.remove(name);
+    }
+    headers.insert("access-control-allow-origin", HeaderValue::from_static("*"));
+    headers.insert(
+        "access-control-expose-headers",
+        HeaderValue::from_static("*"),
+    );
+    if meta.request_private_network {
+        headers.insert(
+            "access-control-allow-private-network",
+            HeaderValue::from_static("true"),
+        );
+    }
+    let has_vary_origin = headers
+        .get_all("vary")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|token| token.trim().eq_ignore_ascii_case("origin"));
+    if !has_vary_origin {
+        headers.append("vary", HeaderValue::from_static("Origin"));
+    }
+}
+
+/// Main proxy handler — forwards HTTP requests and WebSocket connections to the upstream provider.
+///
+/// Handles browser CORS preflight and response headers exclusively on the proxy
+/// path; daemon management routes (`/_management/*`) never pass through here.
 pub async fn proxy_handler(
+    state: AxumState<Arc<ProxyState>>,
+    req: Request<Body>,
+) -> Result<Response<Body>, Response<Body>> {
+    let cors_meta = extract_cors_meta(&req);
+    if let Some(meta) = cors_meta.as_ref().filter(|meta| meta.is_preflight) {
+        return Ok(build_cors_preflight_response(meta));
+    }
+    let mut result = proxy_handler_inner(state, req).await;
+    if let Some(meta) = cors_meta.as_ref() {
+        match &mut result {
+            Ok(response) | Err(response) => apply_cors_response_headers(response, meta),
+        }
+    }
+    result
+}
+
+async fn proxy_handler_inner(
     AxumState(state): AxumState<Arc<ProxyState>>,
     req: Request<Body>,
 ) -> Result<Response<Body>, Response<Body>> {
@@ -471,7 +589,9 @@ pub async fn proxy_handler(
                 match state.db.lock() {
                     Ok(db) => {
                         let token = db
-                            .settings_get_value(crate::shared_runtime::CODEX_SESSION_TOKEN_SETTING_KEY)
+                            .settings_get_value(
+                                crate::shared_runtime::CODEX_SESSION_TOKEN_SETTING_KEY,
+                            )
                             .ok()
                             .flatten()
                             .map(|s| s.trim().to_string())
@@ -2128,7 +2248,9 @@ fn resolve_codex_coexist_custom_model(
             .flatten()
         });
     raw_aliases
-        .and_then(|raw| serde_json::from_str::<std::collections::BTreeMap<String, String>>(&raw).ok())
+        .and_then(|raw| {
+            serde_json::from_str::<std::collections::BTreeMap<String, String>>(&raw).ok()
+        })
         .and_then(|map| {
             map.keys()
                 .any(|k| k.eq_ignore_ascii_case(target))
@@ -3825,7 +3947,7 @@ fn build_upstream_ws_request(
             Some(incoming_headers),
             provider,
             connection,
-            GatewayTraffic::Forward,
+            GatewayTraffic::WebSocket,
             None,
             route.inbound_style,
         )
@@ -5745,7 +5867,10 @@ mod tests {
         headers.insert("x-codex-turn-state", "state".parse().unwrap());
         headers.insert("openai-organization", "org-1".parse().unwrap());
         headers.insert("openai-project", "proj-1".parse().unwrap());
-        headers.insert("x-openai-internal-codex-responses-lite", "1".parse().unwrap());
+        headers.insert(
+            "x-openai-internal-codex-responses-lite",
+            "1".parse().unwrap(),
+        );
         headers.insert("content-type", "application/json".parse().unwrap());
 
         super::strip_chatgpt_identity_headers(&mut headers);
