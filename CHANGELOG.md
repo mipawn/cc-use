@@ -5,6 +5,18 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [3.32.0] - 2026-12-29
+
+### Added
+
+- **新增 B 站翻译内置供应商预设**：内置 `bilibili-translate` 预设（`https://index-translate.bilibili.com/v1`）、B 站图标与中英文文案；新建网关绑定该预设供应商时默认将认证方式设为 `none`（用户仍可手动修改）。
+- **网关浏览器插件跨域与请求头清洗支持**：网关 HTTP 转发与模型发现默认剥离入站浏览器上下文头（`Origin`、`Referer`、`Cookie`、`Sec-Fetch-*`、`Sec-Ch-Ua*`、`Access-Control-Request-*`），避免扩展 `Origin` 触发上游风控（如 B 站 412）或隐私头泄漏，同时保留供应商显式 `requestHeaders` 与 WebSocket 握手的 `Origin` 透传；代理路径新增免认证 `OPTIONS` 预检（含 Private Network Access）与响应 CORS 头去重补齐，`/_management/*` 管理接口保持无 CORS。
+
+### Fixed
+
+- **Codex 共存模式重名模型消歧与回写**：合并官方与三方模型目录时保留全部官方模型，冲突三方模型自动加 `cc-use/` 前缀并标注供应商；持久化 `exposedSlug -> originalModel` 映射，代理分流命中时剥离官方头并回写原始模型名。
+- **DSH 同步改为单供应商多协议插件并补齐凭据版本**：通过独立插件 `~/.dsh/cc-use-provider.mjs` 按模型声明协议与 `baseURL`，清理旧版 `llm-pi-ai` 路由，为新建 `.credentials.yaml` 补写 `version: 1`，并内置 OpenCode Go 动态 `x-session-id` 会话头注入。
+
 ## [3.31.0] - 2026-12-22
 
 ### Added
